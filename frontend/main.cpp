@@ -61,6 +61,9 @@
 #include "fast_forward_button.h"
 #include "fast_forward_audio.h"
 #include "switch_ff_pacing.h"
+#ifdef __SWITCH__
+#include "switch_interpolation.h"
+#endif
 #include "gpucompose.h"
 #include "emuthread.h"
 
@@ -5915,6 +5918,12 @@ int main(int argc, char** argv)
 #endif
     int emuSpeed = 1, emuGot = 0;
     double emuMs = 0, perfEmu = 0;
+#ifdef __SWITCH__
+    // Forced test runs use exactly the requested renderer mode.
+    const bool adaptiveInterpolation = !opt.headless && !opt.lockstep && opt.interp60 < 0;
+    SwitchInterpolation switchInterpolation;
+    bool interpolationSuspended = false;
+#endif
     uint64_t perfDsFrames = 0; // DS frames emulated since the last timing line (several a frame when fast forwarding)
 
     // The emulation of one frame (several when fast-forwarding). Every frame's sound is kept
@@ -8493,6 +8502,22 @@ int main(int argc, char** argv)
 
         perfMark(0);
         int got = 0;
+        // In-between frames are only useful while playing at normal speed.
+        bool interpNow = cfg.fps60 && !opt.lockstep && speed == 1;
+#ifdef __SWITCH__
+        if (adaptiveInterpolation)
+        {
+            const bool playing = !paused && !menu.open && speed == 1;
+            interpNow = switchInterpolation.Update(perfNow(), cfg.fps60, playing);
+            if (playing && cfg.fps60 && interpolationSuspended == interpNow)
+            {
+                interpolationSuspended = !interpNow;
+                fprintf(stderr, "[60fps] frame %u: interpolation %s (display %d FPS)\n",
+                    frame, interpNow ? "resumed" : "paused to maintain game speed", shownFps);
+            }
+            if (!cfg.fps60) interpolationSuspended = false;
+        }
+#endif
         if (!paused)
         {
             // Black 2 asks after CONTINUE whether to launch the C-Gear's wireless
@@ -8606,8 +8631,6 @@ int main(int argc, char** argv)
             else nds->ReleaseScreen();
 
             emuSpeed = speed;
-            // (No in-between frames while fast forwarding: only one frame in several is shown.)
-            const bool interpNow = cfg.fps60 && !opt.lockstep && speed == 1;
             if (nds->GPU.GPU3D.InterpolationEnabled != interpNow)
             {
                 nds->GPU.GPU3D.InterpolationEnabled = interpNow;
