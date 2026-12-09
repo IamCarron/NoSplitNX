@@ -379,7 +379,8 @@ private:
         if (!src.flags || el.alpha != 255 || !keepBg) return;
         if ((int)Crisp.size() <= slotIndex) { Crisp.resize(slotIndex + 1); CrispAny.resize(slotIndex + 1, 0); }
         Tex& x = Crisp[slotIndex];
-        if (pieceCacheHit && canCachePiece && pieceSig && x.hasPieceSig && x.pieceSig == pieceSig && x.w == el.sw && x.h == el.sh)
+        if (pieceCacheHit && canCachePiece && pieceSig && x.hasPieceSig && x.pieceSig == pieceSig &&
+            (!CrispAny[slotIndex] || (x.w == el.sw && x.h == el.sh)))
         {
             if (CrispAny[slotIndex]) BlitCrisp(x, el, dst);
             return;
@@ -454,8 +455,8 @@ private:
             x.sig = h;
             x.hasPieceSig = canCachePiece && pieceSig != 0;
             x.pieceSig = pieceSig;
-            x.w = el.sw;
-            x.h = el.sh;
+            // An empty overlay leaves the old texture allocated at its original size.
+            // Make uses those dimensions to tell whether the next overlay needs a new texture.
             x.crispBounds = {};
             CrispAny[slotIndex] = 0;
             return;
