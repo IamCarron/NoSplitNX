@@ -3559,7 +3559,7 @@ index ef7f895..2eeab82 100644
          {
          case 0: return Run<0>(cycles); break;
 diff --git a/src/NDSCart.cpp b/src/NDSCart.cpp
-index bfc07f9..6ae66df 100644
+index bfc07f9..1307dc6 100644
 --- a/src/NDSCart.cpp
 +++ b/src/NDSCart.cpp
 @@ -17,6 +17,8 @@
@@ -3571,7 +3571,15 @@ index bfc07f9..6ae66df 100644
  #include "NDS.h"
  #include "DSi.h"
  #include "NDSCart.h"
-@@ -409,6 +411,10 @@ CartRetail::CartRetail(std::unique_ptr<u8[]>&& rom, u32 len, u32 chipid, bool ba
+@@ -26,6 +28,7 @@
+ #include "melonDLDI.h"
+ #include "FATStorage.h"
+ #include "Utils.h"
++#include "../../common/rom_identity.h"
+
+ namespace melonDS
+ {
+@@ -409,6 +412,10 @@ CartRetail::CartRetail(std::unique_ptr<u8[]>&& rom, u32 len, u32 chipid, bool ba
          8192*1024, 16384*1024, 65536*1024
      };
      SRAMLength = sramlengths[savememtype];
@@ -3582,7 +3590,7 @@ index bfc07f9..6ae66df 100644
 
      if (SRAMLength)
      { // If this cart should have any save data...
-@@ -706,8 +712,32 @@ u8 CartRetail::SRAMWrite_EEPROM(u8 val, u32 pos, bool last)
+@@ -706,8 +713,32 @@ u8 CartRetail::SRAMWrite_EEPROM(u8 val, u32 pos, bool last)
      }
  }
 
@@ -3615,7 +3623,7 @@ index bfc07f9..6ae66df 100644
      switch (SRAMCmd)
      {
      case 0x05: // read status register
-@@ -1105,6 +1135,8 @@ CartRetailIR::CartRetailIR(
+@@ -1105,6 +1136,8 @@ CartRetailIR::CartRetailIR(
      CartRetail(std::move(rom), len, chipid, badDSiDump, romparams, std::move(sram), sramlen, userdata, CartType::RetailIR),
      IRVersion(irversion)
  {
@@ -3624,6 +3632,41 @@ index bfc07f9..6ae66df 100644
  }
 
  CartRetailIR::~CartRetailIR() = default;
+@@ -1644,6 +1677,18 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
+             romparams.SaveMemType = 2; // assume EEPROM 64k (TODO FIXME)
+     }
+
++    const auto identity = RomIdentity::Identify(cartrom.get(), romlen);
++    if (identity.boundlessCandidate && !identity.build)
++    {
++        Log(LogLevel::Error, "Unsupported Boundless build; cartridge not inserted.\n");
++        return nullptr;
++    }
++    if (identity.build) {
++        romparams.SaveMemType = 7; // Boundless declares a 1 MiB flash, including a new game.
++        romparams.ROMSize = romlen;
++        Log(LogLevel::Info, "Boundless Black 2 %s: 1 MiB flash\n", identity.build->version);
++    }
++
+     if (romparams.ROMSize != romlen)
+         Log(LogLevel::Warn, "!! bad ROM size %d (expected %d) rounded to %d\n", romlen, romparams.ROMSize, cartromsize);
+
+@@ -1678,6 +1723,8 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
+             irversion = 2; // Pokémon HG/SS, B/W, B2/W2
+     }
+
++    if (identity.build) irversion = 2; // The original IMWE header still uses Black 2 hardware.
++
+     std::unique_ptr<CartCommon> cart;
+     std::unique_ptr<u8[]> sram = args ? std::move(args->SRAM) : nullptr;
+     u32 sramlen = args ? args->SRAMLength : 0;
+@@ -2045,4 +2092,4 @@ void NDSCartSlot::WriteSPIData(u8 val) noexcept
+
+ }
+
+-}
+\ No newline at end of file
++}
 diff --git a/src/NDSCart.h b/src/NDSCart.h
 index 7e53e62..f41c4b3 100644
 --- a/src/NDSCart.h

@@ -28,6 +28,7 @@
 #include "melonDLDI.h"
 #include "FATStorage.h"
 #include "Utils.h"
+#include "../../common/rom_identity.h"
 
 namespace melonDS
 {
@@ -1676,6 +1677,18 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
             romparams.SaveMemType = 2; // assume EEPROM 64k (TODO FIXME)
     }
 
+    const auto identity = RomIdentity::Identify(cartrom.get(), romlen);
+    if (identity.boundlessCandidate && !identity.build)
+    {
+        Log(LogLevel::Error, "Unsupported Boundless build; cartridge not inserted.\n");
+        return nullptr;
+    }
+    if (identity.build) {
+        romparams.SaveMemType = 7; // Boundless declares a 1 MiB flash, including a new game.
+        romparams.ROMSize = romlen;
+        Log(LogLevel::Info, "Boundless Black 2 %s: 1 MiB flash\n", identity.build->version);
+    }
+
     if (romparams.ROMSize != romlen)
         Log(LogLevel::Warn, "!! bad ROM size %d (expected %d) rounded to %d\n", romlen, romparams.ROMSize, cartromsize);
 
@@ -1709,6 +1722,8 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
         else
             irversion = 2; // Pokémon HG/SS, B/W, B2/W2
     }
+
+    if (identity.build) irversion = 2; // The original IMWE header still uses Black 2 hardware.
 
     std::unique_ptr<CartCommon> cart;
     std::unique_ptr<u8[]> sram = args ? std::move(args->SRAM) : nullptr;

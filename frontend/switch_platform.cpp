@@ -356,7 +356,7 @@ bool Playable(const Launcher::Game& g)
     if (stat((g.folder + "/funcs.txt").c_str(), &st) == 0) return true;
     if (!RomfsReady()) return false;
     if (stat(("romfs:/funcs/" + g.code + ".txt").c_str(), &st) == 0) return true;
-    if (stat(("romfs:/funcs/" + BaseGameCode(g.code) + ".txt").c_str(), &st) == 0) return true;
+    if (stat(("romfs:/funcs/" + BaseGameCode(g.identity.build ? g.identity.familyCode : g.code) + ".txt").c_str(), &st) == 0) return true;
     if (hackBase && stat(("romfs:/funcs/" + std::string(hackBase) + ".txt").c_str(), &st) == 0) return true;
     return false;
 }
@@ -1614,7 +1614,8 @@ bool Start(int& argc, char**& argv)
     const Launcher::Game& game = games[chosen];
     const std::string rom = game.rom, gameDir = game.folder;
     char code[5] = {};
-    memcpy(code, game.code.data(), std::min<size_t>(4, game.code.size()));
+    const std::string layoutCode = game.identity.build ? game.identity.familyCode : game.code;
+    memcpy(code, layoutCode.data(), std::min<size_t>(4, layoutCode.size()));
     // SoulSilver and HeartGold (US): the same program, layouts from its own tables.
     const bool heartSilver = IsGame(code, "IPGE") || IsGame(code, "IPKE");
     // The save is named after the game (SoulSilver's name is the one earlier builds used), in

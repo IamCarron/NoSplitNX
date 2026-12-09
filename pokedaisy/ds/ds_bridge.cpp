@@ -1,6 +1,7 @@
 // PokeDaisy Companion, Field HUD & Quick Menu bridge for NoSplitNX's melonDS backend.
 // Based on PokeDaisy by Lidor Itzhari - https://github.com/lidor30/pokedaisy (GNU GPL version 3).
 #include "ds_bridge.h"
+#include "../../common/rom_identity.h"
 
 #include "battle_strip.h"
 #include "companion.h"
@@ -448,6 +449,15 @@ bool Bridge::Load(const uint8_t* romData, size_t romLen, const std::string& data
 {
     Unload();
     if (!romData || romLen < 0x200) return false;
+
+    // Retail Black 2's tables cannot describe Boundless's added species or its
+    // relocated data. Keep its Companion and RAM-writing helpers unavailable
+    // until the separate Boundless readers are integrated, including IREO copies.
+    if (RomIdentity::Identify(romData, romLen).boundlessCandidate)
+    {
+        fprintf(stderr, "[pokedaisy-ds] Companion unavailable for Boundless; retail Black 2 tables are incompatible.\n");
+        return false;
+    }
 
     // Hash the in-RAM cartridge image to match PokeDaisy's exact Gen 4 / Gen 5 tables.
     struct pd_sha1 sha{};

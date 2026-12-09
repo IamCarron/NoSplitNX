@@ -1,3 +1,4 @@
+#include "../common/rom_identity.h"
 // ssrecomp frontend: boots the game on the melonDS core with an SDL2 window,
 // or headless with scripted input, screenshots and state hashes for testing.
 #include <algorithm>
@@ -1789,16 +1790,6 @@ int main(int argc, char** argv)
     fprintf(stderr, "[switch] emulation: %s\n", UseJit ? "JIT" : opt.recomp ? "recompiled code" : "interpreter");
 #endif
     if (opt.save.empty()) opt.save = opt.rom + ".sav";
-#ifdef __SWITCH__
-    {
-        // A save left aside by FlushSave when the console went off between its two renames.
-        const std::string old = opt.save + ".old";
-        FILE* f = fopen(opt.save.c_str(), "rb");
-        if (f) fclose(f);
-        else if (rename(old.c_str(), opt.save.c_str()) == 0) fprintf(stderr, "[switch] save restored from %s\n", old.c_str());
-    }
-#endif
-
     std::vector<uint8_t> rom = ReadFile(opt.rom);
     FuncWatch::RomPath = opt.rom; // (for a function table that reads its first bytes from it)
     // Pokemon SoulSilver (US): its new game's first menu is skipped (see where keys are sent).
@@ -1816,6 +1807,24 @@ int main(int argc, char** argv)
         fprintf(stderr,"[regional] %s ROM unchanged; no save was loaded.\n",problem);
         return 1;
     }
+
+    const auto romIdentity = RomIdentity::Identify(rom.data(), rom.size());
+    if (romIdentity.boundlessCandidate && !romIdentity.build) {
+        fprintf(stderr, "[rom] Unsupported Boundless build; ROM and save left unchanged.\n");
+        return 1;
+    }
+    if (romIdentity.build) fprintf(stderr, "[rom] Boundless %s code=%s family=%s flash=%u\n",
+        romIdentity.build->version, romIdentity.originalCode.c_str(), romIdentity.familyCode.c_str(), romIdentity.saveBytes);
+
+#ifdef __SWITCH__
+    {
+        // Validate the ROM before restoring a save left aside by an interrupted flush.
+        const std::string old = opt.save + ".old";
+        FILE* f = fopen(opt.save.c_str(), "rb");
+        if (f) fclose(f);
+        else if (rename(old.c_str(), opt.save.c_str()) == 0) fprintf(stderr, "[switch] save restored from %s\n", old.c_str());
+    }
+#endif
 
     std::vector<uint8_t> sav = ReadFile(opt.save);
     if (sav.empty() && !opt.noSave)
@@ -1854,6 +1863,7 @@ int main(int argc, char** argv)
     }
     auto nds = MakeConsole(rom, sav, opt.headless);
     if (!nds) return 1;
+    if (romIdentity.build) fprintf(stderr, "[rom] allocated flash: %u bytes\n", nds->GetNDSSaveLength());
     // Cheats (cheats.h): from the cheats folder beside the saves, the ones that are on running
     // from the start. (Not in a lockstep test, which compares two runs of the game as it is.)
     Cheats::List cheats;
@@ -2730,7 +2740,7 @@ int main(int argc, char** argv)
                 fclose(rf);
             }
             bw2map.tall = cfg.zoom;
-            bw2map.Init(code, funcWatch, bw2Names, *nds, cfg.wide && cfg.wideMap && !AchievementsOn);
+            bw2map.Init(romIdentity.build ? romIdentity.familyCode.c_str() : code, funcWatch, bw2Names, *nds, cfg.wide && cfg.wideMap && !AchievementsOn);
             // OTHER VERSION POKEMON (exclusives.h): Black, White, Black 2 and White 2.
             if (!opt.lockstep)
             {
