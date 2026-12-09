@@ -3558,3 +3558,85 @@ index ef7f895..2eeab82 100644
          switch ((Cnt >> 29) & 0x3)
          {
          case 0: return Run<0>(cycles); break;
+diff --git a/src/NDSCart.cpp b/src/NDSCart.cpp
+index bfc07f9..6ae66df 100644
+--- a/src/NDSCart.cpp
++++ b/src/NDSCart.cpp
+@@ -17,6 +17,8 @@
+ */
+
+ #include <string.h>
++#include <cstdlib>
++#include <cstdio>
+ #include "NDS.h"
+ #include "DSi.h"
+ #include "NDSCart.h"
+@@ -409,6 +411,10 @@ CartRetail::CartRetail(std::unique_ptr<u8[]>&& rom, u32 len, u32 chipid, bool ba
+         8192*1024, 16384*1024, 65536*1024
+     };
+     SRAMLength = sramlengths[savememtype];
++    // A flash save bigger than the game's own (a ROM hack's, grown by GrowSRAM): kept whole.
++    if (sram && savememtype >= 5 && savememtype <= 7 && sramlen > SRAMLength && sramlen <= 16*1024*1024 &&
++        (sramlen & (sramlen - 1)) == 0)
++        SRAMLength = sramlen;
+
+     if (SRAMLength)
+     { // If this cart should have any save data...
+@@ -706,8 +712,32 @@ u8 CartRetail::SRAMWrite_EEPROM(u8 val, u32 pos, bool last)
+     }
+ }
+
++void CartRetail::GrowSRAM(u32 addr)
++{
++    if (!GrowSave || !SRAM || addr < SRAMLength || addr >= 16*1024*1024) return;
++    u32 len = SRAMLength;
++    while (len <= addr) len <<= 1;
++    auto bigger = std::make_unique<u8[]>(len);
++    memset(bigger.get(), 0xFF, len);
++    memcpy(bigger.get(), SRAM.get(), SRAMLength);
++    Log(LogLevel::Info, "save memory: the game uses %u bytes, not %u: made bigger\n", len, SRAMLength);
++    SRAM = std::move(bigger);
++    SRAMLength = len;
++    Platform::WriteNDSSave(SRAM.get(), SRAMLength, 0, SRAMLength, UserData);
++}
++
+ u8 CartRetail::SRAMWrite_FLASH(u8 val, u32 pos, bool last)
+ {
++    if (pos == 3)
++    {
++        // (the address is complete: 3 bytes after the command)
++        const u32 addr = ((SRAMAddr << 8) | val) & 0xFFFFFF;
++        // SSR_SAVE_TRACE=1: every flash command with its address (diagnostics for hacks' saves)
++        static const bool trace = getenv("SSR_SAVE_TRACE") != nullptr;
++        if (trace) fprintf(stderr, "[flash] cmd %02X addr %06X (save %u bytes)\n", SRAMCmd, addr, SRAMLength);
++        GrowSRAM(addr | 0xFFFF); // (a sector erase covers 64 KB)
++    }
++
+     switch (SRAMCmd)
+     {
+     case 0x05: // read status register
+@@ -1105,6 +1135,8 @@ CartRetailIR::CartRetailIR(
+     CartRetail(std::move(rom), len, chipid, badDSiDump, romparams, std::move(sram), sramlen, userdata, CartType::RetailIR),
+     IRVersion(irversion)
+ {
++    // (Pokémon's carts: their ROM hacks may use a bigger save, see GrowSRAM)
++    GrowSave = SRAMType == 3;
+ }
+
+ CartRetailIR::~CartRetailIR() = default;
+diff --git a/src/NDSCart.h b/src/NDSCart.h
+index 7e53e62..f41c4b3 100644
+--- a/src/NDSCart.h
++++ b/src/NDSCart.h
+@@ -176,6 +176,11 @@ protected:
+     u8 SRAMWrite_EEPROMTiny(u8 val, u32 pos, bool last);
+     u8 SRAMWrite_EEPROM(u8 val, u32 pos, bool last);
+     u8 SRAMWrite_FLASH(u8 val, u32 pos, bool last);
++    // Flash only: makes the save memory big enough for addr (doubling it), for carts whose ROM
++    // hacks use more than the original game's save (Boundless Black 2: 1 MB where Black 2 has
++    // 512 KB). Without it the addresses past the end fold back onto the start of the save.
++    void GrowSRAM(u32 addr);
++    bool GrowSave = false;
+
+     std::unique_ptr<u8[]> SRAM = nullptr;
+     u32 SRAMLength = 0;

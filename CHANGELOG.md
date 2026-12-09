@@ -3,6 +3,7 @@
 
 ## Unreleased
 
+- Preserve larger flash saves and allow Pokémon ROM hacks to grow beyond the original game's save capacity.
 
 ## v1.3.0-beta.7 — Switch-First Cleanup, Standalone Companion & GBA Fast Forward
 

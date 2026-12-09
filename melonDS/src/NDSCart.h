@@ -176,6 +176,11 @@ protected:
     u8 SRAMWrite_EEPROMTiny(u8 val, u32 pos, bool last);
     u8 SRAMWrite_EEPROM(u8 val, u32 pos, bool last);
     u8 SRAMWrite_FLASH(u8 val, u32 pos, bool last);
+    // Flash only: makes the save memory big enough for addr (doubling it), for carts whose ROM
+    // hacks use more than the original game's save (Boundless Black 2: 1 MB where Black 2 has
+    // 512 KB). Without it the addresses past the end fold back onto the start of the save.
+    void GrowSRAM(u32 addr);
+    bool GrowSave = false;
 
     std::unique_ptr<u8[]> SRAM = nullptr;
     u32 SRAMLength = 0;
