@@ -414,6 +414,12 @@ endif()
 # RetroAchievements: the library, and each platform's way to the internet (achievements_http.cpp);
 # the program's version, which the server is told with its name, from CHANGELOG.md's newest release.
 target_link_libraries(ssrecomp PRIVATE pokedaisy_ds pokedaisy_core rcheevos)
+
+option(SSR_BOUNDLESS_TESTS "Build host checks for Boundless compatibility fixes" OFF)
+if(SSR_BOUNDLESS_TESTS AND NOT SSR_SWITCH)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
 target_compile_definitions(ssrecomp PRIVATE SSR_POKEDAISY)
 if(SSR_SWITCH)
     # (devkitPro's libcurl, with its TLS library, from the portlibs.)

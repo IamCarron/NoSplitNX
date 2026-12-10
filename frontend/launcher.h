@@ -1,4 +1,5 @@
 #pragma once
+#include "../common/rom_identity.h"
 // The game picker of the all-games download (one program for every game): finds the players'
 // ROMs, reads each one's name and icon from the ROM itself (every DS game carries a 32x32 icon
 // and its title in its banner), and draws the list. Kept free of any platform so that it can be
@@ -63,6 +64,7 @@ struct Game
     int platform = DS;
     std::string rom;      // the ROM's full path
     std::string folder;   // where its save (and a funcs.txt of the player's own) live
+    RomIdentity::Identity identity;
     std::string code;     // the game code, e.g. IREO
     std::string name;     // as shown, e.g. POKEMON BLACK 2
     std::string saveName; // e.g. black2.sav
@@ -210,6 +212,7 @@ inline bool ReadGame(const std::string& rom, const std::string& folder, Game& g)
     g = Game();
     g.rom = rom;
     g.folder = folder;
+    g.identity = RomIdentity::Identify(f, (size_t)info.st_size);
     if (ok)
     {
         g.code.assign((const char*)header + 0x0C, 4);
@@ -269,21 +272,28 @@ inline bool ReadGame(const std::string& rom, const std::string& folder, Game& g)
     }
 
     const std::string banTitle = g.name;
-    const KnownGame* k = Known(g.code);
+    const KnownGame* k = Known(g.identity.build ? g.identity.familyCode : g.code);
+    if (g.identity.boundlessCandidate && !g.identity.build) {
+        g.name = "Boundless Black 2 (unsupported build)";
+        g.saveName = stem + ".sav";
+        return true;
+    }
     if (!k)
     {
         if (const char* base = HackBaseCode(g.code))
             k = Known(base);
     }
 
-    const bool isHack = (!Known(g.code) && HackBaseCode(g.code) != nullptr) ||
+    const bool isHack = g.identity.build || (!Known(g.code) && HackBaseCode(g.code) != nullptr) ||
                         IsCustomHackTitle(banTitle) || IsCustomHackTitle(stem);
     g.hack = isHack;
 
     if (k)
     {
         g.known = true;
-        if (isHack && !banTitle.empty() && IsCustomHackTitle(banTitle))
+        if (g.identity.build)
+            g.name = std::string("Boundless Black 2 v") + g.identity.build->version;
+        else if (isHack && !banTitle.empty() && IsCustomHackTitle(banTitle))
             g.name = banTitle;
         else if (isHack && IsCustomHackTitle(stem))
             g.name = stem;
@@ -552,7 +562,7 @@ inline void Sort(std::vector<Game>& games)
 {
     std::stable_sort(games.begin(), games.end(), [](const Game& a, const Game& b) {
         if (a.platform != b.platform) return a.platform < b.platform;
-        const int oa = Order(a.code), ob = Order(b.code);
+        const int oa = Order(a.identity.build ? a.identity.familyCode : a.code), ob = Order(b.identity.build ? b.identity.familyCode : b.code);
         if (oa != ob) return oa < ob;
         return a.name < b.name;
     });

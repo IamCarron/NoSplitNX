@@ -3,6 +3,11 @@
 
 ## Unreleased
 
+- Recognise Boundless Black 2 v1.0 and v1.0.9 without editing the ROM header, with separate saves and the correct 1 MB flash memory.
+- Preserve larger flash saves and allow Pokémon ROM hacks to grow beyond the original game's save capacity.
+- Fix missing pieces of the professor and Minccino in the Boundless Black 2 introduction on Switch.
+- On Switch, temporarily pause extra 3D frames when sustained slowdown is detected, then retry after normal speed recovers.
+- Keep Boundless away from incompatible retail Companion data; its Companion, HUD and associated helpers await separate support.
 
 ## v1.3.0-beta.7 — Switch-First Cleanup, Standalone Companion & GBA Fast Forward
 

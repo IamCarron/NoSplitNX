@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 #include "regional_profiles.h"
+#include "../common/rom_identity.h"
 
 #include "NDS.h"
 #include "funcwatch.h"
@@ -40,7 +41,8 @@ public:
         const char* env = getenv("SSR_B2_MAP");
         if (rom.size() <= 0x10 || (env && !strcmp(env, "0"))) return false;
         char code[5] = {};
-        memcpy(code, &rom[0x0C], 4);
+        const auto identity = RomIdentity::Identify(rom.data(), rom.size());
+        memcpy(code, identity.build ? identity.familyCode.data() : reinterpret_cast<const char*>(&rom[0x0C]), 4);
         return Find(code) != nullptr;
     }
 

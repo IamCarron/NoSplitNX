@@ -33,6 +33,23 @@ Each game is shown as **one 16:9 picture**. The touch screen's controls sit besi
 
 ---
 
+### Boundless Black 2
+
+Boundless Black 2 v1.0 and v1.0.9 are recognised from their build signatures.
+Use your original ROM without changing its header; copies already changed from
+IMWE to IREO work too. Each hack keeps its own save, and Boundless starts with
+the 1 MB flash memory it needs. An unrecognised Boundless build will not start.
+
+Boundless's Companion, Field HUD, Modern battle strip and associated helpers
+are unavailable in this initial compatibility update because retail Black 2's
+data does not describe the hack. The game uses the existing single-screen
+layouts and controller-operated battle buttons instead.
+
+Heavy cutscenes can still slow down, and 60 FPS interpolation can add visible
+slowdown. Turning it off removes the extra 3D frames; it does not cap display
+output at 30 FPS. The FPS counter measures presented images, which can include
+repeated animation frames. The adaptive fallback does not guarantee full speed.
+
 ## Quick setup
 
 1. **Download [`nosplitnx-switch.zip`](../../releases/latest)** and extract it to the root of your SD card. This creates `/switch/nosplitnx/` with an empty `roms` folder in it.
@@ -96,6 +113,7 @@ Every button can be remapped under **Controls → Keys and Buttons**. In GBA gam
 
 ## Features in the games
 
+- **60 FPS (DS):** adds intermediate 3D frames. On Switch, sustained slowdown temporarily pauses those extra frames; they are tried again after normal speed recovers. The FPS counter measures display output, including repeated frames.
 - **Overworld zoom and look around (DS):** zoom steps of 1×, 1.5× and 2×, plus panning with the Right Stick. The view zooms back in for dialogue, menus and battles if **Auto Zoom In** is on.
 - **Battle button styles:** the games' own Gen 5 buttons (**Strip**, the default) with Poké Ball party bars, plus **Sun and Moon**, **Corner**, **Panel** and **Classic**. HG-Engine's Mega Evolution button is supported in HeartGold and SoulSilver hacks.
 - **Fast forward:** hold or toggle ZR.
