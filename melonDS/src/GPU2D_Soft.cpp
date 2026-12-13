@@ -217,18 +217,6 @@ struct LineCache
 LineCache Cache[2][192];
 u32 CacheEpoch[2] = { 1, 1 };
 
-struct SpriteCache
-{
-    bool valid, empty;
-    u32 epoch, count;
-    u8 regs[160];
-    u32 obj[256];
-    u8 objWindow[256];
-};
-SpriteCache SpriteLines[2][192];
-u32 SpriteEpoch[2] = { 1, 1 };
-u8 OAMSeen[2][0x400];
-
 // Whether the engine's palettes (BG and OBJ, 1 KB) differ from when this was last asked.
 u8 PaletteSeen[2][0x400];
 bool PaletteChanged(const u8* palette, u32 num)
@@ -1788,7 +1776,15 @@ void SoftRenderer::ApplySpriteMosaicX()
 
     if (CurUnit->OBJMosaicSize[0] == 0) return;
 
-    u32* objLine = OBJLine[CurUnit->Num];
+    const u32 num = CurUnit->Num;
+    if (LineObjEmpty[num]) return;
+    u32* objLine = OBJLine[num];
+    // Keep the cached row in its original form: the mosaic size can change after DrawSprites.
+    if (objLine != OBJLineScratch[num])
+    {
+        memcpy(OBJLineScratch[num], objLine, sizeof(OBJLineScratch[num]));
+        objLine = OBJLine[num] = OBJLineScratch[num];
+    }
 
     u8* curOBJXMosaicTable = MosaicTable[CurUnit->OBJMosaicSize[0]].data();
 
@@ -1889,12 +1885,9 @@ void SoftRenderer::DrawSprites(u32 line, Unit* unit)
     if (!(CurUnit->DispCnt & 0x1000))
     {
         NumSprites[num] = 0;
-        if (!LineObjEmpty[num])
-        {
-            memset(OBJLine[num], 0, 256*4);
-            memset(OBJWindow[num], 0, 256);
-            LineObjEmpty[num] = true;
-        }
+        LineObjEmpty[num] = true;
+        OBJLine[num] = ZeroObjLine;
+        OBJWindow[num] = ZeroObjWindow;
         return;
     }
 
@@ -1913,11 +1906,12 @@ void SoftRenderer::DrawSprites(u32 line, Unit* unit)
     // ssrecomp: like the lines in DrawScanline, a line's sprites are only drawn again if
     // the OAM, the sprite VRAM or the registers changed (see LineCache).
     const u8* oamNow = &GPU.OAM[num ? 0x400 : 0];
-    if (changed || memcmp(OAMSeen[num], oamNow, 0x400))
+    if (GPU.TakeOAMDirty(num) && memcmp(OAMSeen[num], oamNow, sizeof(OAMSeen[num])))
     {
-        memcpy(OAMSeen[num], oamNow, 0x400);
-        SpriteEpoch[num]++;
+        memcpy(OAMSeen[num], oamNow, sizeof(OAMSeen[num]));
+        changed = true;
     }
+    if (changed) SpriteEpoch[num]++;
     SpriteCache* cache = line < 192 ? &SpriteLines[num][line] : nullptr;
     if (cache)
     {
@@ -1928,16 +1922,14 @@ void SoftRenderer::DrawSprites(u32 line, Unit* unit)
             if (cache->empty)
             {
                 NumSprites[num] = 0;
-                if (!LineObjEmpty[num])
-                {
-                    memset(OBJLine[num], 0, 256*4);
-                    memset(OBJWindow[num], 0, 256);
-                    LineObjEmpty[num] = true;
-                }
+                LineObjEmpty[num] = true;
+                OBJLine[num] = ZeroObjLine;
+                OBJWindow[num] = ZeroObjWindow;
                 return;
             }
-            memcpy(OBJLine[num], cache->obj, sizeof(cache->obj));
-            memcpy(OBJWindow[num], cache->objWindow, sizeof(cache->objWindow));
+            // Read the cached scanline in place instead of copying into scratch.
+            OBJLine[num] = cache->obj;
+            OBJWindow[num] = cache->window;
             NumSprites[num] = cache->count;
             LineObjEmpty[num] = false;
             return;
@@ -1945,16 +1937,16 @@ void SoftRenderer::DrawSprites(u32 line, Unit* unit)
         cache->epoch = SpriteEpoch[num];
         memcpy(cache->regs, regs, regBytes);
     }
+    OBJLine[num] = cache ? cache->obj : OBJLineScratch[num];
+    OBJWindow[num] = cache ? cache->window : OBJWindowScratch[num];
+    // DrawSpritesLine skips memset when LineObjEmpty[num] is true; only reuse that fact when this cache slot is already empty.
+    LineObjEmpty[num] = cache && cache->valid && cache->empty;
+    if (cache) cache->valid = false;
     DrawSpritesLine(line);
     if (cache)
     {
         cache->count = NumSprites[num];
         cache->empty = LineObjEmpty[num];
-        if (!cache->empty)
-        {
-            memcpy(cache->obj, OBJLine[num], sizeof(cache->obj));
-            memcpy(cache->objWindow, OBJWindow[num], sizeof(cache->objWindow));
-        }
         cache->valid = true;
     }
 }

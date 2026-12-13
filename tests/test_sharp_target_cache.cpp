@@ -1,0 +1,112 @@
+#include <SDL.h>
+
+static int targetSwitches = 0;
+static SDL_Renderer* trackedRenderer = nullptr;
+static int SetTargetForTest(SDL_Renderer* r, SDL_Texture* t)
+{
+    if (r == trackedRenderer && t != nullptr) targetSwitches++;
+    return SDL_SetRenderTarget(r, t);
+}
+
+#define SDL_SetRenderTarget SetTargetForTest
+#include "gpucompose.h"
+#undef SDL_SetRenderTarget
+
+#include <cassert>
+#include <iostream>
+#include <vector>
+
+static std::vector<uint32_t> Capture(SDL_Renderer* r, int w, int h)
+{
+    std::vector<uint32_t> p((size_t)w * h);
+    assert(SDL_RenderReadPixels(r, nullptr, SDL_PIXELFORMAT_ARGB8888, p.data(), w * 4) == 0);
+    return p;
+}
+
+int main()
+{
+    assert(SDL_Init(0) == 0);
+    for (int alpha : { 255, 160 })
+    {
+        int w = 640, h = 360;
+        SDL_Surface* sa = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
+        SDL_Surface* sb = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
+        SDL_Renderer* ra = SDL_CreateSoftwareRenderer(sa);
+        SDL_Renderer* rb = SDL_CreateSoftwareRenderer(sb);
+        assert(sa && sb && ra && rb);
+        assert(SDL_RenderTargetSupported(ra));
+
+        trackedRenderer = ra;
+        GpuCompositor reused(ra);
+
+        std::vector<uint32_t> pixels(256 * 192, 0xFF224466);
+        std::vector<uint8_t> flags(256 * 192, 0x10);
+        ScreenImage screens[2] = { { pixels.data(), flags.data() }, { pixels.data(), flags.data() } };
+        Scene scene;
+        scene.items = { FullScreen(0) };
+        scene.items[0].alpha = alpha;
+
+        auto drawCold = [&](int cw, int ch) {
+            SDL_Surface* sc = SDL_CreateRGBSurfaceWithFormat(0, cw, ch, 32, SDL_PIXELFORMAT_ARGB8888);
+            SDL_Renderer* rc = SDL_CreateSoftwareRenderer(sc);
+            assert(sc && rc);
+            GpuCompositor cold(rc);
+            cold.Draw(scene, screens, cw, ch, false, nullptr);
+            auto out = Capture(rc, cw, ch);
+            SDL_DestroyRenderer(rc);
+            SDL_FreeSurface(sc);
+            return out;
+        };
+
+        // Frame 1: builds the integer-upscaled sharp target once.
+        targetSwitches = 0;
+        reused.Draw(scene, screens, w, h, false, nullptr);
+        assert(targetSwitches == 1);
+        assert(Capture(ra, w, h) == drawCold(w, h));
+
+        // Frame 2: unchanged piece reuses the cached sharp target with zero render-target switches.
+        targetSwitches = 0;
+        reused.Draw(scene, screens, w, h, false, nullptr);
+        assert(targetSwitches == 0);
+        assert(Capture(ra, w, h) == drawCold(w, h));
+
+        // Frame 3: changed pixels invalidate the cached sharp target and rebuild it once.
+        std::fill(pixels.begin(), pixels.end(), 0xFFCC6633);
+        targetSwitches = 0;
+        reused.Draw(scene, screens, w, h, false, nullptr);
+        assert(targetSwitches == 1);
+        assert(Capture(ra, w, h) == drawCold(w, h));
+
+        // Frame 4: unchanged new pixels again reuse with zero switches.
+        targetSwitches = 0;
+        reused.Draw(scene, screens, w, h, false, nullptr);
+        assert(targetSwitches == 0);
+        assert(Capture(ra, w, h) == drawCold(w, h));
+
+        // Frame 5: resize to a larger integer scale factor recreates and redraws the target once.
+        SDL_DestroyRenderer(ra);
+        SDL_FreeSurface(sa);
+        SDL_DestroyRenderer(rb);
+        SDL_FreeSurface(sb);
+        w = 1280; h = 720;
+        sa = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
+        ra = SDL_CreateSoftwareRenderer(sa);
+        assert(sa && ra);
+        trackedRenderer = ra;
+        GpuCompositor resized(ra);
+        targetSwitches = 0;
+        resized.Draw(scene, screens, 640, 360, false, nullptr);
+        assert(targetSwitches == 1);
+        targetSwitches = 0;
+        resized.Draw(scene, screens, w, h, false, nullptr);
+        assert(targetSwitches == 1);
+        assert(Capture(ra, w, h) == drawCold(w, h));
+
+        trackedRenderer = nullptr;
+        SDL_DestroyRenderer(ra);
+        SDL_FreeSurface(sa);
+    }
+    SDL_Quit();
+    std::cout << "Sharp target cache reuses unchanged pieces and invalidates on pixel or scale change.\n";
+    return 0;
+}

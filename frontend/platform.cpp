@@ -1,4 +1,5 @@
 // Host implementation of melonDS's Platform interface for the ssrecomp frontend.
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -14,6 +15,7 @@
 #include "host.h"
 
 namespace Host { std::string FirmwarePath; }
+namespace FulldexMic { std::atomic<bool> open{ false }, blow{ false }; }
 
 namespace melonDS::Platform
 {
@@ -143,7 +145,10 @@ void Semaphore_Wait(Semaphore* sema)
 bool Semaphore_TryWait(Semaphore* sema, int timeout_ms)
 {
     std::unique_lock<std::mutex> lk(sema->m);
-    if (!sema->cv.wait_for(lk, std::chrono::milliseconds(timeout_ms), [&] { return sema->count > 0; }))
+    // Fast forward polls the rasterizer without waiting. A zero-duration
+    // condition-variable wait still enters the timed-wait machinery.
+    if (timeout_ms <= 0 ? sema->count <= 0
+                        : !sema->cv.wait_for(lk, std::chrono::milliseconds(timeout_ms), [&] { return sema->count > 0; }))
         return false;
     sema->count--;
     return true;
@@ -211,9 +216,18 @@ void Camera_Start(int, void*) {}
 void Camera_Stop(int, void*) {}
 void Camera_CaptureFrame(int, u32*, int, int, bool, void*) {}
 
-void Mic_Start(void*) {}
-void Mic_Stop(void*) {}
-int Mic_ReadInput(s16*, int, void*) { return 0; }
+void Mic_Start(void*) { FulldexMic::open = true; }
+void Mic_Stop(void*) { FulldexMic::open = false; }
+int Mic_ReadInput(s16* data, int maxlength, void*)
+{
+    static uint32_t r = 0x1234567u;
+    for (int i = 0; i < maxlength; i++)
+    {
+        r = r * 1103515245u + 12345u;
+        data[i] = FulldexMic::blow ? (s16)(r >> 16) : 0;
+    }
+    return maxlength;
+}
 
 AACDecoder* AAC_Init() { return nullptr; }
 void AAC_DeInit(AACDecoder*) {}

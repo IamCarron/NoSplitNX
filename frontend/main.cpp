@@ -68,6 +68,11 @@
 #endif
 #include "gpucompose.h"
 #include "emuthread.h"
+#include "game_music.h"
+#include "config_lines.h"
+#ifdef _WIN32
+#include <io.h>
+#endif
 
 // WORLD ON GPU, the widescreen world drawn by the graphics chip (melonDS/src/GPU3D_WideGpu.h):
 // deko3D on the Switch, OpenGL on a PC (EGL on Linux).
@@ -209,11 +214,13 @@ int LogLevel = 2;
 
 static std::vector<uint8_t> SaveData;
 static bool SaveIsDirty = false;
+static unsigned SaveWrites = 0;
 
 void SaveDirty(const uint8_t* data, uint32_t len)
 {
     SaveData.assign(data, data + len);
     SaveIsDirty = true;
+    SaveWrites++;
 }
 }
 
@@ -408,6 +415,28 @@ static std::vector<uint8_t> ReadFile(const std::string& path)
     return data;
 }
 
+static unsigned g_saveQuietFrames = 1000;
+
+static int FinishSaveInProgress(melonDS::NDS& nds, unsigned maxMs)
+{
+    if (g_saveQuietFrames >= 30) return 0;
+    const Uint32 start = SDL_GetTicks();
+    unsigned writes = Host::SaveWrites, quiet = g_saveQuietFrames;
+    nds.SetKeyMask(0xFFF);
+    nds.ReleaseScreen();
+    int ran = 0;
+    while (quiet < 30 && SDL_GetTicks() - start < maxMs)
+    {
+        nds.RunFrame();
+        ran++;
+        if (Host::SaveWrites != writes) { writes = Host::SaveWrites; quiet = 0; }
+        else quiet++;
+    }
+    g_saveQuietFrames = quiet;
+    fprintf(stderr, "[save] let the save in progress finish: %d frames%s\n", ran, quiet < 30 ? " (time up)" : "");
+    return ran;
+}
+
 static bool FlushSave(const std::string& path)
 {
     if (!Host::SaveIsDirty) return true;
@@ -420,6 +449,9 @@ static bool FlushSave(const std::string& path)
 #if defined(__linux__)
     if (ok) ok = fflush(f) == 0;
     if (ok) ok = fsync(fileno(f)) == 0;
+#elif defined(_WIN32)
+    if (ok) ok = fflush(f) == 0;
+    if (ok) ok = _commit(_fileno(f)) == 0;
 #endif
     ok = fclose(f) == 0 && ok;
     if (!ok) { fprintf(stderr, "cannot finish writing save %s\n", tmp.c_str()); return false; }
@@ -1289,6 +1321,7 @@ struct Pads
             controllers.push_back(c);
             const char* name = SDL_GameControllerName(c);
             fprintf(stderr, "controller: %s\n", name ? name : "?");
+            if (char* mapping = SDL_GameControllerMapping(c)) { fprintf(stderr, "controller mapping: %s\n", mapping); SDL_free(mapping); }
             return name ? name : "";
         }
         SDL_Joystick* j = SDL_JoystickOpen(index);
@@ -1454,7 +1487,7 @@ static bool ZoomPressed(const PadState& now, const PadState& before, const Contr
 
 // DS buttons from the controller. With byLabel the button printed "A" is A on any pad;
 // otherwise the DS diamond is mapped by position (right = A, bottom = B).
-static uint32_t PadKeys(const PadState& p, bool byLabel)
+static uint32_t PadKeys(const PadState& p, bool byLabel, bool holdDirs = false)
 {
     uint32_t k = 0;
     if (p.btn[byLabel ? PAD_A : PAD_B]) k |= 1 << KEY_A;
@@ -1469,6 +1502,18 @@ static uint32_t PadKeys(const PadState& p, bool byLabel)
     if (p.btn[PAD_DOWN] || p.ly > 0.5f) k |= 1 << KEY_DOWN;
     if (p.btn[PAD_LEFT] || p.lx < -0.5f) k |= 1 << KEY_LEFT;
     if (p.btn[PAD_RIGHT] || p.lx > 0.5f) k |= 1 << KEY_RIGHT;
+    if (!holdDirs) return k;
+    static Uint32 seenAt[4] = {};
+    static uint32_t held = 0;
+    const Uint32 now = SDL_GetTicks();
+    static const int dirs[4] = { KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT };
+    for (int i = 0; i < 4; i++)
+    {
+        const uint32_t bit = 1u << dirs[i];
+        if (k & bit) seenAt[i] = now;
+        else if ((held & bit) && now - seenAt[i] < 45) k |= bit;
+    }
+    held = k;
     return k;
 }
 
@@ -1510,6 +1555,8 @@ struct Settings
     bool ffLowRes = true;
     // VOLUME: the game's sound and music, 0 (off) to 100 in tens.
     int volume = 100;
+    // MUSIC and SOUND EFFECTS: each on its own, 0 to 100 in tens (frontend/game_music.h).
+    int music = 100, effects = 100;
     // ASPECT RATIO: 0 AUTO (the screen's own shape), 1 16:9, 2 16:10, 3 3:2, 4 4:3.
     int aspect = 0;
     // The ultrawide notice (below, where the view is worked out) has been shown once.
@@ -1598,6 +1645,8 @@ struct Settings
             else if (k == "pad_touch") padTouch = v == "1";
             else if (k == "show_fps") showFps = v == "1";
             else if (k == "volume") volume = std::clamp(atoi(v.c_str()) / 10 * 10, 0, 100);
+            else if (k == "music") music = std::clamp(atoi(v.c_str()) / 10 * 10, 0, 100);
+            else if (k == "effects") effects = std::clamp(atoi(v.c_str()) / 10 * 10, 0, 100);
             else if (k == "ultrawide_notice") ultraNoticeSeen = v == "1";
             else if (k == "aspect") aspect = v == "16:9" ? 1 : v == "16:10" ? 2 : v == "3:2" ? 3 : v == "4:3" ? 4 : 0;
             else if (k == "ff_mute") ffMute = v == "1";
@@ -1652,9 +1701,23 @@ struct Settings
 
     bool readOnly = false; // a test run's own settings (--set): the file is left as it was
 
+    static std::string LauncherLines(const std::string& path)
+    {
+        static const char* const keys[] = { "folders_layout", "folders_moved", "launcher_tab2", "more_roms",
+                                            "seen_version", "setup_done", "sgdb_key", "steam_account",
+                                            "steam_shortcuts", "list_sort" };
+        std::string out;
+        ConfigLines::ForEach(path, [&](const std::string& k, const std::string& v) {
+            for (const char* lk : keys)
+                if (k == lk) { out += k + "=" + v + "\n"; return; }
+        });
+        return out;
+    }
+
     void Save(const std::string& path) const
     {
         if (readOnly) return;
+        const std::string kept = LauncherLines(path);
         std::ofstream f(path);
         f << "view=" << layout << "\n";
         f << "large_screen=" << (focusMode == 1 ? "top" : focusMode == 2 ? "bottom" : "auto") << "\n";
@@ -1677,6 +1740,8 @@ struct Settings
         f << "volume=" << volume << "\n";
         f << "ultrawide_notice=" << (ultraNoticeSeen ? 1 : 0) << "\n";
         f << "aspect=" << (aspect == 1 ? "16:9" : aspect == 2 ? "16:10" : aspect == 3 ? "3:2" : aspect == 4 ? "4:3" : "auto") << "\n";
+        f << "music=" << music << "\n";
+        f << "effects=" << effects << "\n";
         f << "ff_mute=" << (ffMute ? 1 : 0) << "\n";
         if (!listColour.empty()) f << "list_colour=" << listColour << "\n";
         if (!listBackground.empty()) f << "list_background=" << listBackground << "\n";
@@ -1712,6 +1777,7 @@ struct Settings
         f << "pipeline=" << (pipeline ? 1 : 0) << "\n";
         f << "frame_ahead=" << (frameAhead ? 1 : 0) << "\n";
 #endif
+        f << kept;
     }
 };
 
@@ -1764,6 +1830,8 @@ static bool WriteSnapshot(NDS& nds, const std::string& path, uint32_t frame)
 // Snapshot file: 4-byte frame number, then the core's savestate.
 // If `touched` is given, it is set when the console's state was already partly replaced before
 // a failure (truncated or corrupt file), so the caller knows not to keep running from it.
+static unsigned g_snapshotLoads = 0;
+
 static bool ReadSnapshot(NDS& nds, const std::string& path, uint32_t* frame, bool* touched = nullptr)
 {
     if (touched) *touched = false;
@@ -1775,6 +1843,7 @@ static bool ReadSnapshot(NDS& nds, const std::string& path, uint32_t* frame, boo
     if (!nds.DoSavestate(&st) || st.Error) return false;
     if (frame) memcpy(frame, blob.data(), 4);
     rc_reset();
+    g_snapshotLoads++;
     return true;
 }
 
@@ -2042,6 +2111,14 @@ int main(int argc, char** argv)
     }
     const std::string quickState = SwitchLayout::DsQuickStatePath(opt.save, opt.stateDir);
     const std::string autoStatePath = AutoState::Path(quickState, autoRomCrc, autoRomBytes);
+    const std::string autoStateSaveMark = autoStatePath + ".save";
+    auto saveMark = [&](const u8* d, size_t n) {
+        uint64_t h = 1469598103934665603ull;
+        for (size_t i = 0; i < n; i++) h = (h ^ d[i]) * 1099511628211ull;
+        char b[20];
+        snprintf(b, sizeof b, "%016llx", (unsigned long long)h);
+        return std::string(b);
+    };
     const bool autoStateAllowed = !opt.headless && !opt.lockstep && !opt.noSave;
     bool autoStateBlocked = false;
     std::string autoStateNote;
@@ -2095,8 +2172,15 @@ int main(int argc, char** argv)
         std::vector<u8> keep;
         if (const u8* cur = nds->GetNDSSave(); cur && nds->GetNDSSaveLength())
             keep.assign(cur, cur + nds->GetNDSSaveLength());
+        std::string markWas;
+        if (FILE* mf = fopen(autoStateSaveMark.c_str(), "rb")) { char b[24] = {}; if (fgets(b, sizeof b, mf)) markWas = b; fclose(mf); }
+        while (!markWas.empty() && (markWas.back() == '\n' || markWas.back() == '\r')) markWas.pop_back();
         Savestate before;
-        if (!nds->DoSavestate(&before) || before.Error)
+        if (!markWas.empty() && !keep.empty() && markWas != saveMark(keep.data(), keep.size()))
+        {
+            autoStateNote = "SAVE CHANGED SINCE YOU LEFT - STARTED FROM THE SAVE";
+        }
+        else if (!nds->DoSavestate(&before) || before.Error)
         {
             autoStateBlocked = true;
             autoStateNote = "AUTO RESUME SKIPPED - COULD NOT KEEP RECOVERY STATE";
@@ -2148,6 +2232,13 @@ int main(int argc, char** argv)
     if (opt.headless) cfg.fps60 = false; // tests compare images with the plain renderer unless asked
     if (opt.interp60 >= 0) cfg.fps60 = opt.interp60 == 1;
     nds->GPU.GPU3D.InterpolationEnabled = cfg.fps60 && !opt.lockstep;
+    static GameMusic gameMusic;
+    static unsigned gameMusicLoads = 0;
+    if (!opt.lockstep) gameMusic.Attach(*nds);
+    gameMusic.Music = cfg.music;
+    gameMusic.Effects = cfg.effects;
+    if (const char* m = getenv("FULLDEX_TEST_MUSIC")) gameMusic.Music = atoi(m);
+    static const unsigned testMusicOffAt = getenv("FULLDEX_TEST_MUSIC_OFF_AT") ? (unsigned)atoi(getenv("FULLDEX_TEST_MUSIC_OFF_AT")) : 0;
     // The 3D scene: by the graphics chip where chosen (not in headless tests unless asked),
     // otherwise by the processor on a thread of its own. If the graphics chip was on last time
     // and the game never got 600 frames into it (see Gpu3DMarker), it is turned off.
@@ -5206,7 +5297,7 @@ int main(int argc, char** argv)
         M_WIDELINES, M_AUTODETAIL, M_WIDEGPU, M_GPU3D, M_SHOWFPS, M_BUTTONS, M_PADTOUCH, M_EMULATION,
         M_CONTROLS, M_STARTBTN, M_FAST, M_FASTBTN, M_FFLOWRES, M_SWITCH_FF, M_SAVESTATE, M_LOADSTATE, M_AUTO_STATE, M_AUTO_RESUME, M_RESET, M_QUIT,
         M_SETTINGS, M_DISPLAY, M_LANGUAGE, M_SOUND, M_GRAPHICS, M_GAMEPLAY, M_CONTROLMENU, M_BACK, M_CHEATS, M_NOTHING,
-        M_VOLUME, M_FFMUTE, M_ASPECT, M_RA, M_RA_ON, M_RA_ACCOUNT, M_RA_GAME, M_RA_BANNER, M_RA_LOGIN, M_RA_TYPED, M_RA_CANCEL, M_BOTHVER,
+        M_VOLUME, M_MUSIC, M_EFFECTS, M_FFMUTE, M_ASPECT, M_RA, M_RA_ON, M_RA_ACCOUNT, M_RA_GAME, M_RA_BANNER, M_RA_LOGIN, M_RA_TYPED, M_RA_CANCEL, M_BOTHVER,
         M_RA_LIST, M_ACH_POINTS, M_ACH_STATUS, M_ACH_RARITY,
         M_CSEARCH, M_SEARCH_LETTER, M_SEARCH_DELETE, M_SEARCH_SPACE, M_SEARCH_CLEAR, M_SEARCH_DONE,
         M_CDETAIL_TOGGLE, M_CINFO, M_BACKUPS, M_RESTORE_CONFIRM, M_LOAD_CONFIRM,
@@ -5384,6 +5475,10 @@ int main(int argc, char** argv)
         {
             add(M_VOLUME, "VOLUME", cfg.volume == 0 ? std::string("OFF") : std::to_string(cfg.volume) + "%");
             menu.items.back().slider = cfg.volume / 10;
+            add(M_MUSIC, "MUSIC", cfg.music == 0 ? std::string("OFF") : std::to_string(cfg.music) + "%");
+            menu.items.back().slider = cfg.music / 10;
+            add(M_EFFECTS, "SOUND EFFECTS", cfg.effects == 0 ? std::string("OFF") : std::to_string(cfg.effects) + "%");
+            menu.items.back().slider = cfg.effects / 10;
             add(M_FFMUTE, "FAST FORWARD SOUND", cfg.ffMute ? "OFF" : "ON");
             add(M_BACK, "BACK", "");
         }
@@ -5444,6 +5539,12 @@ int main(int argc, char** argv)
             add(M_BACK, "BACK", "");
             if (menu.selected >= (int)menu.items.size())
                 menu.selected = (int)menu.items.size() - 1;
+            static std::vector<int> cheatIdsBefore;
+            if (menu.selected >= 0 && menu.selected < (int)cheatIdsBefore.size() && menu.selected < (int)menuIds.size() &&
+                menuIds[menu.selected] != cheatIdsBefore[menu.selected])
+                for (size_t k = 0; k < menuIds.size(); k++)
+                    if (menuIds[k] == cheatIdsBefore[menu.selected]) { menu.selected = (int)k; break; }
+            cheatIdsBefore = menuIds;
         }
         else if (menuPage == PAGE_CSEARCH)
         {
@@ -5646,6 +5747,9 @@ int main(int argc, char** argv)
             return WriteSnapshot(*nds, temporary, frame);
         });
         autoStateTimer.Saved(SDL_GetTicks());
+        if (saved)
+            if (const u8* cur = nds->GetNDSSave(); cur && nds->GetNDSSaveLength())
+                if (FILE* mf = fopen(autoStateSaveMark.c_str(), "wb")) { fputs((saveMark(cur, nds->GetNDSSaveLength()) + "\n").c_str(), mf); fclose(mf); }
         fprintf(stderr, "[auto-state] %s frame=%u\n", saved ? "saved" : "failed; prior state kept", frame);
         if (!saved)
         {
@@ -5777,6 +5881,7 @@ int main(int argc, char** argv)
     PadState prevPad;
     MenuInput heldNav;          // navigation directions held last tick, for edge detection
     bool prevComboMenu = false;
+    bool softResetHeld = false;
     bool ctrlStart = false, touchStart = false, prevCtrlStart = false; // see cfg.startMenu
     bool swallowMenuButtons = false; // keeps the buttons that closed the menu from reaching the game
     uint32_t kbKeysHeld = 0;         // DS buttons held on the keyboard this frame
@@ -5982,11 +6087,15 @@ int main(int argc, char** argv)
             if (funcWatchOn) funcWatch.NextFrame();
             const double f0 = perfNow();
             nds->RunFrame();
+            if (testMusicOffAt && rc_current_frame() == testMusicOffAt) gameMusic.Music = 0;
+            if (gameMusicLoads != g_snapshotLoads) { gameMusicLoads = g_snapshotLoads; gameMusic.Resumed(); }
+            gameMusic.Apply();
             if (emuSpeed > 1)
             {
                 double& part = i == emuSpeed - 1 ? ffShownMs : ffHiddenMs;
                 const double ms = perfNow() - f0;
-                part = part > 0 ? part * 0.9 + 0.1 * ms : ms;
+                if (!(part > 0 && ms > 8 * 1000.0 / 60.0))
+                    part = part > 0 ? part * 0.9 + 0.1 * ms : ms;
             }
             Achievements::DoFrame(); // (on this thread: it reads the game's memory)
             exclusives.DoFrame();
@@ -6578,6 +6687,11 @@ int main(int argc, char** argv)
                 else if (ev.type == SDL_APP_WILLENTERBACKGROUND || ev.type == SDL_APP_TERMINATING)
                 {
                     // A phone may close the app at any time once it is in the background.
+                    if (!opt.noSave)
+                    {
+                        if (pipelined) emuThread.Wait();
+                        FinishSaveInProgress(*nds, 1500);
+                    }
                     saveAutomatic();
                     if (!opt.noSave) FlushSave(opt.save);
                     cfg.Save(opt.config);
@@ -7008,10 +7122,11 @@ int main(int argc, char** argv)
 
         // Controller: the pause menu opens with Guide, or with Start and Select together.
         auto pressed = [&](int b) { return ps.btn[b] && !prevPad.btn[b]; };
-        bool comboMenu = ps.btn[PAD_START] && ps.btn[PAD_BACK];
+        softResetHeld = ps.btn[PAD_LB] && ps.btn[PAD_RB] && ps.btn[PAD_BACK];
+        bool comboMenu = ps.btn[PAD_START] && ps.btn[PAD_BACK] && !softResetHeld;
         // (With START BUTTON on PAUSE MENU, a controller's START alone; the on-screen START of a
         // phone stays the DS's, beside its own MENU button.)
-        const bool startPress = cfg.startMenu && ctrlStart && !prevCtrlStart;
+        const bool startPress = cfg.startMenu && ctrlStart && !prevCtrlStart && !softResetHeld;
         if (pressed(PAD_GUIDE) || startPress || (!cfg.startMenu && comboMenu && !prevComboMenu)) toggleMenu = true;
         prevComboMenu = comboMenu;
         prevCtrlStart = ctrlStart;
@@ -7025,6 +7140,17 @@ int main(int argc, char** argv)
             // (The keyboard's arrows too, for the repeat below: their key presses come as events.)
             const Uint8* ks = SDL_GetKeyboardState(nullptr);
             if (ks) { heldNow.up |= ks[SDL_SCANCODE_UP] != 0; heldNow.down |= ks[SDL_SCANCODE_DOWN] != 0; }
+        }
+        {
+            static Uint32 seenAt[4] = {};
+            const Uint32 nowTicks = SDL_GetTicks();
+            bool* now4[4] = { &heldNow.up, &heldNow.down, &heldNow.left, &heldNow.right };
+            const bool was4[4] = { heldNav.up, heldNav.down, heldNav.left, heldNav.right };
+            for (int i = 0; i < 4; i++)
+            {
+                if (*now4[i]) seenAt[i] = nowTicks;
+                else if (was4[i] && nowTicks - seenAt[i] < 45) *now4[i] = true;
+            }
         }
         if (menu.open)
         {
@@ -7576,6 +7702,17 @@ int main(int argc, char** argv)
                 else cfg.volume = (cfg.volume + (dir < 0 ? 100 : 10)) % 110;
                 sliderTap = -1;
                 break;
+            case M_MUSIC:
+            case M_EFFECTS:
+            {
+                int& v = id == M_MUSIC ? cfg.music : cfg.effects;
+                if (sliderTap >= 0) v = sliderTap * 10;
+                else v = (v + (dir < 0 ? 100 : 10)) % 110;
+                sliderTap = -1;
+                gameMusic.Music = cfg.music;
+                gameMusic.Effects = cfg.effects;
+                break;
+            }
             case M_FFMUTE:
                 cfg.ffMute = !cfg.ffMute;
                 break;
@@ -7650,8 +7787,8 @@ int main(int argc, char** argv)
             if (loadEdge) loadQuick();
             if (resetEdge) { resetGame(); say("GAME RESET"); }
             PadState toGame = ps;
-            if (cfg.startMenu && ctrlStart) toGame.btn[PAD_START] = touchStart; // (START is the menu's)
-            keys |= PadKeys(toGame, cfg.byLabel);
+            if (cfg.startMenu && ctrlStart && !softResetHeld) toGame.btn[PAD_START] = touchStart; // (START is the menu's)
+            keys |= PadKeys(toGame, cfg.byLabel, true);
             // Only presses made while the command strip is up count; anything done in the bag or
             // party screens must not move it afterwards, and its next showing starts from the ROM.
             const bool stripUp = singleScreenFlag && (singleScreenFlag[1] == 1 || singleScreenFlag[1] == 2);
@@ -7720,7 +7857,7 @@ int main(int argc, char** argv)
                 if (!fits(oneRefresh, 0.95)) oneRefresh = 0;
                 for (int n = 4; n > oneRefresh && n >= 2; n--)
                     if (fits(n, 1.1)) { oneRefresh = n; break; }
-                if (oneRefresh * 2 >= speed) speed = oneRefresh;
+                if (oneRefresh >= 2 && oneRefresh * 2 >= speed) speed = oneRefresh;
                 static int refreshes = 1;
                 if (speed != oneRefresh)
                 {
@@ -8657,6 +8794,14 @@ int main(int argc, char** argv)
                 }
             }
 #endif
+            {
+                static bool told = false;
+                static int openFor = 0;
+                const bool lr = (keys & (1u << KEY_L)) && (keys & (1u << KEY_R));
+                FulldexMic::blow = FulldexMic::open && lr;
+                openFor = FulldexMic::open ? openFor + 1 : 0;
+                if (openFor == 90 && !told) { told = true; say("HOLD L AND R TOGETHER TO BLOW INTO THE MICROPHONE"); }
+            }
             nds->SetKeyMask(~keys & 0xFFF);
             if (touching) nds->TouchScreen((u16)touchX, (u16)touchY);
             else nds->ReleaseScreen();
@@ -9553,6 +9698,7 @@ int main(int argc, char** argv)
                 if (selId == M_ZOOM) menuHint = "RIGHT STICK CLICK OR C TO ZOOM OUT";
                 if (selId == M_ZOOM_TEXT) menuHint = "ZOOMS BACK IN FOR OVERWORLD DIALOGUE";
                 if (selId == M_VOLUME) menuHint = "SOUND AND MUSIC: LEFT / RIGHT";
+                if (selId == M_MUSIC || selId == M_EFFECTS) menuHint = "LEFT / RIGHT";
                 if (selId == M_ASPECT) menuHint = "NARROWER THAN THE SCREEN: BARS AT THE SIDES";
                 if (selId == M_FFMUTE) menuHint = "OFF: SILENT WHILE FAST FORWARDING";
                 if (selId == M_STARTBTN) menuHint = cfg.startMenu ? "START OPENS THIS MENU" : "START IS THE DS START";
@@ -10017,7 +10163,12 @@ int main(int argc, char** argv)
 
         if (!autoStateNote.empty()) { say(autoStateNote); autoStateNote.clear(); }
         if (autoStateTimer.Due(SDL_GetTicks(), autoStateAllowed && cfg.autoState && !autoStateBlocked, paused)) saveAutomatic();
-        if (!opt.noSave && frame % 120 == 0 && !FlushSave(opt.save))
+        static unsigned flushedWrites = 0;
+        unsigned& quietFrames = g_saveQuietFrames;
+        if (Host::SaveWrites != flushedWrites) { flushedWrites = Host::SaveWrites; quietFrames = 0; }
+        else if (quietFrames < 1000) quietFrames++;
+        const bool flushNow = frame % 120 == 0 || (Host::SaveIsDirty && quietFrames == 15);
+        if (!opt.noSave && flushNow && !FlushSave(opt.save))
             say("SAVE FAILED - CHECK DISK SPACE AND SAVE FOLDER");
         if (!opt.noSave && frame && frame % (60 * 60 * 30) == 0) BackupSave(opt.save, opt.backupDir); // (about every half hour)
         if (opt.frames && scriptClock >= opt.frames) running = false;
@@ -10031,6 +10182,7 @@ int main(int argc, char** argv)
     // (The emulation thread is idle between frames: ended before anything else.)
     emuThread.Stop();
     if (timingFile) fclose(timingFile);
+    if (!opt.noSave) FinishSaveInProgress(*nds, 3000);
 
     // Shutting down. The save and the settings are written first, before anything that could
     // go wrong; each step is logged, so that a log shows how far it got if it ever stops.

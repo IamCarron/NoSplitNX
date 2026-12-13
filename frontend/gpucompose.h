@@ -167,10 +167,11 @@ public:
                 if (sharp && !el.whiteBoxText) DrawCrisp(el, src, dst, slotIndex, keyed, true, true, sig);
                 continue;
             }
-            cached.hasSig = canCache && steadyWorld;
+            cached.hasSig = false;
             cached.sig = sig;
             cached.empty = false;
             const auto tu = std::chrono::steady_clock::now();
+            bool uploaded = false;
             if (plain)
             {
                 if (!cached.hasBlend || cached.blend != SDL_BLENDMODE_NONE)
@@ -179,7 +180,7 @@ public:
                     cached.blend = SDL_BLENDMODE_NONE;
                     cached.hasBlend = true;
                 }
-                SDL_UpdateTexture(tex, nullptr, src.pixels + el.sy * 256 + el.sx, 256 * 4);
+                uploaded = SDL_UpdateTexture(tex, nullptr, src.pixels + el.sy * 256 + el.sx, 256 * 4) == 0;
             }
             else
             {
@@ -291,11 +292,13 @@ public:
                 if (!anyOpaque)
                 {
                     cached.empty = true;
+                    cached.hasSig = canCache && steadyWorld;
                     (overWorld ? UnderWorldMs : UploadMs) += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tu).count();
                     continue;
                 }
-                SDL_UpdateTexture(tex, nullptr, Buf.data(), el.sw * 4);
+                uploaded = SDL_UpdateTexture(tex, nullptr, Buf.data(), el.sw * 4) == 0;
             }
+            cached.hasSig = uploaded && canCache && steadyWorld; // (A failed upload retries next frame.)
             (overWorld ? UnderWorldMs : UploadMs) += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tu).count();
             Uploads++;
             DrawPiece(tex, dst, el, sharp ? slotIndex : -1, false, cached.hasSig, sig);
@@ -392,6 +395,10 @@ private:
         for (uint32_t k : el.keys) mix(k);
         mix((uint64_t)el.keyTolerance << 32 | (uint32_t)el.keyRing);
         mix((uint64_t)(uint32_t)el.keyGrey);
+        mix((uint64_t)el.cutX << 32 | (uint32_t)el.cutY);
+        mix((uint32_t)el.holeCount);
+        for (int i = 0; i < el.holeCount; i++)
+            for (int j = 0; j < 4; j++) mix((uint32_t)el.holes[i][j]);
         const uint64_t keepRep = (uint64_t)keepBg * 0x0101010101010101ull;
         bool any = false;
         int minX = el.sw, minY = el.sh, maxX = -1, maxY = -1;
@@ -465,6 +472,8 @@ private:
         if (!t) return;
         if (!x.hasSig || x.sig != h)
         {
+            x.hasSig = false;
+            x.sig = h;
             CrispBuf.assign((size_t)el.sw * el.sh, 0);
             for (int y = minY; y <= maxY; y++)
             {
@@ -483,9 +492,9 @@ private:
                     dstRow[i] = 0xFF000000u | c;
                 }
             }
-            SDL_UpdateTexture(t, nullptr, CrispBuf.data(), el.sw * 4);
+            const int crispRc = SDL_UpdateTexture(t, nullptr, CrispBuf.data(), el.sw * 4);
+            if (crispRc != 0) return;
             x.hasSig = true;
-            x.sig = h;
         }
         x.hasPieceSig = canCachePiece && pieceSig != 0;
         x.pieceSig = pieceSig;
@@ -499,11 +508,11 @@ private:
         // Sharp pixels at an uneven scale (#69): upscale by an integer factor with nearest
         // sampling into a cached render target, then blit with linear filtering at the seams.
         // Skip the render-target pass on subsequent identical frames so static UI costs zero FBO swaps.
-        if (sharpSlot >= 0 && SDL_RenderTargetSupported(R))
+        int tw = 0, th = 0;
+        if (sharpSlot >= 0 && SDL_RenderTargetSupported(R) &&
+            SDL_QueryTexture(tex, nullptr, nullptr, &tw, &th) == 0 && tw > 0 && th > 0)
         {
-            int tw = 0, th = 0;
-            SDL_QueryTexture(tex, nullptr, nullptr, &tw, &th);
-            const int k = std::clamp((int)std::ceil(std::max((float)dst.w / std::max(1, tw), (float)dst.h / std::max(1, th))), 1, 8);
+            const int k = std::clamp((int)std::ceil(std::max((float)dst.w / tw, (float)dst.h / th)), 1, 8);
             if ((int)Sharp.size() <= sharpSlot) Sharp.resize(sharpSlot + 1);
             Tex& x = Sharp[sharpSlot];
             if (!x.t || x.w != tw * k || x.h != th * k)
@@ -522,29 +531,34 @@ private:
                 SDL_GetTextureBlendMode(tex, &mode);
                 if (!(isCacheHit && canCacheSharp && pieceSig != 0 && x.hasSig && x.sig == pieceSig))
                 {
+                    x.hasSig = false;
                     SDL_Texture* was = SDL_GetRenderTarget(R);
                     if (SDL_SetRenderTarget(R, x.t) == 0)
                     {
                         SDL_SetTextureScaleMode(tex, SDL_ScaleModeNearest);
                         SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
-                        SDL_RenderCopy(R, tex, nullptr, nullptr);
+                        const bool copied = SDL_RenderCopy(R, tex, nullptr, nullptr) == 0;
                         SDL_SetTextureBlendMode(tex, mode);
                         SDL_SetRenderTarget(R, was);
-                        x.hasSig = canCacheSharp && pieceSig != 0;
-                        x.sig = pieceSig;
-                        if (!x.hasScale || x.scale != SDL_ScaleModeLinear)
+                        // (An enhancement failure must not replace fresh source pixels with an old target.)
+                        if (copied)
                         {
-                            SDL_SetTextureScaleMode(x.t, SDL_ScaleModeLinear);
-                            x.scale = SDL_ScaleModeLinear;
-                            x.hasScale = true;
+                            x.hasSig = canCacheSharp && pieceSig != 0;
+                            x.sig = pieceSig;
+                            if (!x.hasScale || x.scale != SDL_ScaleModeLinear)
+                            {
+                                SDL_SetTextureScaleMode(x.t, SDL_ScaleModeLinear);
+                                x.scale = SDL_ScaleModeLinear;
+                                x.hasScale = true;
+                            }
+                            if (!x.hasBlend || x.blend != mode)
+                            {
+                                SDL_SetTextureBlendMode(x.t, mode);
+                                x.blend = mode;
+                                x.hasBlend = true;
+                            }
+                            tex = x.t;
                         }
-                        if (!x.hasBlend || x.blend != mode)
-                        {
-                            SDL_SetTextureBlendMode(x.t, mode);
-                            x.blend = mode;
-                            x.hasBlend = true;
-                        }
-                        tex = x.t;
                     }
                 }
                 else
@@ -650,18 +664,18 @@ private:
         if (!tex) return;
         SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
         SDL_SetTextureScaleMode(tex, smooth ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
-        const uint64_t wideSig = wide.serial ? (wide.serial ^ ((uint64_t)wide.placed << 63) ^ ((uint64_t)outW << 32) ^ (uint32_t)outH) : 0;
-        if (!wideSig || !WideTex.hasSig || WideTex.sig != wideSig)
+        const uint64_t wideSig = wide.serial ? (wide.serial ^ ((uint64_t)outW << 32) ^ (uint32_t)outH) : 0;
+        if (wide.placed || !wideSig || !WideTex.hasSig || WideTex.sig != wideSig)
         {
             const auto t0 = std::chrono::steady_clock::now();
             const uint32_t* px = wide.placed ? wide.pixels
                 : MergedFillWideHoles(wide, (int)std::floor(MergedWideX(v.originX, wide.w, outW, outH)),
                       (int)std::ceil(MergedWideX(v.originX + 256 * v.unit, wide.w, outW, outH)), WideFilled);
             if (!px) return;
-            SDL_UpdateTexture(tex, nullptr, px, wide.w * 4);
+            const bool uploaded = SDL_UpdateTexture(tex, nullptr, px, wide.w * 4) == 0;
             WideUploadMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             WideUploads++;
-            WideTex.hasSig = wideSig != 0;
+            WideTex.hasSig = uploaded && !wide.placed && wideSig != 0;
             WideTex.sig = wideSig;
         }
         if (wide.placed)

@@ -1268,12 +1268,13 @@ static void MoveSavesIn(const std::string& folder)
 }
 
 // Where a DS game's save is: the saves folder of the game's folder (MoveSavesIn), made when missing.
-static std::string SavePath(const Launcher::Game& g)
+static std::string SavePathFor(const Launcher::Game& g, const std::string& name)
 {
-    if (!FulldexFolder(g.folder)) return g.folder + "/" + g.saveName; // (another app's folder: beside the ROM, as it was)
+    if (!FulldexFolder(g.folder)) return g.folder + "/" + name; // (another app's folder: beside the ROM, as it was)
     mkdir((g.folder + "/saves").c_str(), 0777);
-    return g.folder + "/saves/" + g.saveName;
+    return g.folder + "/saves/" + name;
 }
+static std::string SavePath(const Launcher::Game& g) { return SavePathFor(g, g.saveName); }
 
 // The games to choose from: rom.nds, or the ROMs in the program's folder (and its roms/ folder);
 // in the all-games program also those in the other folders of /switch (the one-game programs'
@@ -1344,6 +1345,7 @@ std::vector<Launcher::Game> FindGames(const std::string& dir, bool& ownFolder)
 #endif
 #endif
     savesIn(games);
+    Launcher::SplitSharedSaves(games, SavePathFor);
     Launcher::Sort(games);
     // The same game in two folders (two ROMs, two saves): each says where it is.
     for (size_t i = 0; i < games.size(); i++)
@@ -1745,6 +1747,27 @@ bool Start(int& argc, char**& argv)
                 fprintf(stderr, "[switch] the last start with fast memory did not get going: "
                     "the JIT without it this time\n");
             }
+        }
+        // Switch Frame Tap (a streaming sysmodule, program 0100000000000C20) reads the game's frames
+        // as a debugger attached to it. The JIT's fast memory works by memory faults, and those then
+        // go to the debugger, not to this program: the game ended as the stream connected. With
+        // Frame Tap running, the JIT without fast memory (pm:dmnt asked; failing that, its boot flag).
+        if (jit && fastMem && [] {
+                constexpr u64 frameTap = 0x0100000000000C20ULL;
+                if (R_SUCCEEDED(pmdmntInitialize()))
+                {
+                    u64 pid = 0;
+                    const bool running = R_SUCCEEDED(pmdmntGetProcessId(&pid, frameTap)) && pid != 0;
+                    pmdmntExit();
+                    return running;
+                }
+                struct stat flag;
+                return stat("sdmc:/atmosphere/contents/0100000000000C20/flags/boot2.flag", &flag) == 0;
+            }())
+        {
+            fastMem = false;
+            fprintf(stderr, "[switch] Switch Frame Tap is running (it attaches to the game as a debugger): "
+                "the JIT without fast memory\n");
         }
         if (jit && stat(marker.c_str(), &st) == 0)
         {

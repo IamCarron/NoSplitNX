@@ -115,6 +115,7 @@ struct Options
     std::string states;      // optional save states directory (default: data/states)
     std::string cacheDir;    // optional ROM scan cache directory (default: saves)
     std::string cheatsDir;   // optional cheats directory (default: GbaCheats::FolderFor(saves))
+    std::string controls;    // the game list's settings file: KEYS AND BUTTONS (map_key_, map_pad_), as the DS games use them
     bool fullscreen = true;  // else a window of w x h
     int w = 1280, h = 720;
     const AchievementsHost* achievements = nullptr; // null: no RetroAchievements

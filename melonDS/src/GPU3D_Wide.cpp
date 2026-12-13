@@ -219,6 +219,8 @@ struct WideAccess
     static inline int PendingSlot = 0;
     static inline bool SentOk = false; // the graphics chip took the picture (set by its job, see Draw)
     static inline u64 LateFrames = 0; // frames that went on without the graphics chip's picture (see OnRender)
+    static inline u64 KeptFrames = 0; // of those, frames that had something new to draw (see OnRender)
+    static inline int KeptRun = 0;    // such frames in a row
 
     // Ends the drawing threads (at the end of the program; a new pool is made if needed).
     static void Shutdown()
@@ -776,10 +778,11 @@ struct WideAccess
             }
         }
         // Waits for the in-between frame's pairs (0), also its lists (1), or everything (2).
-        static void Join(int which)
+        // (quiet: from the sending thread, which the profile does not time, see Draw.)
+        static void Join(int which, bool quiet = false)
         {
             if (!Thread.joinable()) return;
-            SsrProf::Scope prof(SsrProf::HelperWait); // (only the emulation thread joins)
+            SsrProf::Scope prof(SsrProf::HelperWait, !quiet); // (the emulation thread's waits)
             std::unique_lock<std::mutex> lock(Mutex);
             Done.wait(lock, [which] {
                 for (int i = 0; i <= which; i++)
@@ -1467,21 +1470,45 @@ struct WideAccess
         // emulation waiting for it, the last picture stays on show for one more frame, and this
         // one is shown at the next call, by when it has had two frames. (Where the graphics chip
         // keeps up nothing changes. SSR_WIDE_NO_LATE=1 always waits.)
+        // A frame with something new to draw, too, for at most two frames in a row (KeptRun): where the
+        // graphics chip takes longer than a frame (Boundless Black 2's lookout, 1280x720 at 460 MHz
+        // handheld: 16 to 18 ms), waiting held the emulation, and the game and its music, to its pace.
+        // Now the emulation goes on; what changed is drawn once the graphics chip is free (Dirty and
+        // NeedReal stay set), the picture beside the DS screen a frame or two older meanwhile.
         static const bool noLate = getenv("SSR_WIDE_NO_LATE") != nullptr;
-        if (!noLate && Drawing && DrawingOnWideGpu && WideGpuCurrent && !showingInterp && !Dirty && !NeedReal &&
+        const bool nothingNew = !showingInterp && !Dirty && !NeedReal;
+        if (!noLate && Drawing && DrawingOnWideGpu && WideGpuCurrent && (nothingNew || KeptRun < 2) &&
             Wide.FrontW == Wide.Width && Wide.FrontH == Wide.Height &&
             (WideGpuSendOnThread() ? WideGpuSendBusy(1) || WideGpuSendBusy(2) : !WideGpuCurrent->Done(PendingSlot)))
         {
-            if (++LateFrames % 300 == 0)
+            if (!nothingNew)
+            {
+                KeptRun++;
+                if (++KeptFrames % 300 == 0)
+                    fprintf(stderr, "[wide] %llu frames went on with the last picture, with a new one waiting, while the graphics chip finished the one before\n",
+                        (unsigned long long)KeptFrames);
+            }
+            else if (++LateFrames % 300 == 0)
                 fprintf(stderr, "[wide] %llu frames went on with the last picture while the graphics chip finished the next\n",
                     (unsigned long long)LateFrames);
             return;
         }
+        KeptRun = 0;
         Wait();
         PublishPending();
         // The lists built on the helper thread (ListHelper): the in-between frame's for it, or
         // both.
-        ListHelper::Join(showingInterp ? 1 : 2);
+        // (#257: the real frame's lists, with deko3D's sending thread, are waited for there: the
+        // emulation went on waiting here half a millisecond a frame in HeartGold's cities, the
+        // helper thread not being done 23 lines after it started. Draw reads them on that thread;
+        // ListHelper::Start, at the next frame's lists, waits for both.)
+        bool onGL = false;
+#ifdef OGLRENDERER_ENABLED
+        if (GLThreadRenderer* gl = GLThreadRenderer::Current; gl && &gpu.GPU3D.GetCurrentRenderer() == gl) onGL = true;
+#endif
+        const bool listsLater = !showingInterp && !onGL && WideGpuCurrent && WideGpuSendOnThread() &&
+            Wide.Width > 0 && Wide.Height > 0 && !getenv("SSR_WIDE_LISTS_JOIN");
+        if (!listsLater) ListHelper::Join(showingInterp ? 1 : 2);
         if (Wide.Width <= 0 || Wide.Height <= 0) return;
         if (showingInterp && NumInterp)
         {
@@ -1492,7 +1519,7 @@ struct WideAccess
         }
         else if (Dirty || NeedReal || Wide.FrontW != Wide.Width || Wide.FrontH != Wide.Height)
         {
-            Draw(gpu, ListReal.data(), NumReal);
+            Draw(gpu, listsLater ? nullptr : ListReal.data(), listsLater ? 0 : NumReal);
             NeedReal = false;
             Dirty = false;
             PendingPublish = true;
@@ -1526,10 +1553,18 @@ struct WideAccess
             static const bool prof = getenv("SSR_WIDE_PROF") != nullptr;
             const auto t0 = std::chrono::steady_clock::now();
             BackFor(W, H, true);
-            listCopy.assign(list, list + npolys);
+            // (No list given: the real frame's, whose lists the helper thread may still be
+            // building; the sending thread waits for them, not the emulation, see OnRender.)
+            const bool listsLater = !list;
+            if (!listsLater) listCopy.assign(list, list + npolys);
             SentOk = false;
             const int slot = Next;
-            WideGpuSend(1, [&gpu, W, H, slot] {
+            WideGpuSend(1, [&gpu, W, H, slot, listsLater] {
+                if (listsLater)
+                {
+                    ListHelper::Join(2, true);
+                    listCopy.assign(ListReal.data(), ListReal.data() + NumReal);
+                }
                 WideGpuBuild(gpu, listCopy.data(), (u32)listCopy.size(), W, H, frame, WideGpuCurrent->TakesAtlas());
                 SentOk = WideGpuCurrent->Submit(frame, slot);
                 // (Waited for on the other sending thread: the emulation then only waits for that

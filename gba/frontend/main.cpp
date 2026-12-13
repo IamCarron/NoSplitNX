@@ -14,6 +14,7 @@
 #include <mgba/core/core.h>
 #include <mgba/core/log.h>
 #include <mgba/core/serialize.h>
+#include "present_clock.h"
 #include <mgba/internal/gba/gba.h>
 #include <mgba-util/audio-buffer.h>
 #include <mgba-util/audio-resampler.h>
@@ -33,6 +34,7 @@ extern "C" {
 #include "pokedaisy/gba_companion.h"
 #ifdef GBAW_EMBEDDED
 #include "embed.h"
+#include "controls.h"
 #include "auto_state.h"
 // Cheats (CHEATS in the pause menu): Fulldex's, from its frontend folder (on the include path when
 // built into it). All off until the player turns one on.
@@ -403,7 +405,7 @@ struct Pads
     std::vector<SDL_GameController*> list;
     // (Held directions on any controller, with auto-repeat for the menus.)
     int heldDir = -1;
-    Uint32 heldSince = 0, lastRepeat = 0;
+    Uint32 heldSince = 0, lastRepeat = 0, dirSeenAt = 0;
 
     void Open(int index)
     {
@@ -459,6 +461,8 @@ struct Pads
         const int d = Dirs();
         int dir = (d & 1) ? 0 : (d & 2) ? 1 : (d & 4) ? 2 : (d & 8) ? 3 : -1;
         const Uint32 now = SDL_GetTicks();
+        if (dir >= 0) dirSeenAt = now;
+        else if (heldDir >= 0 && now - dirSeenAt < 45) dir = heldDir;
         bool fire = false;
         if (dir != heldDir)
         {
@@ -732,6 +736,13 @@ struct App
         a.toast = [this](const std::string& m) { Toast(m, 2600); };
         return a;
     }
+    std::string romMark, sessionMark;
+    unsigned long long narrowCheckUntil = 0;
+    int bothBlackFrames = 0;
+    int narrowFrames = 0, wideAgainFrames = 0;
+#ifdef GBAW_EMBEDDED
+    Controls::Bindings ctl;
+#endif
     int wideExtra = -1;
     bool paused = false;
     Menu pause;
@@ -1013,6 +1024,13 @@ struct App
             Toast(error, 5000);
             return false;
         }
+        {
+            uint64_t h = 1469598103934665603ull;
+            for (uint8_t b : rom) { h ^= b; h *= 1099511628211ull; }
+            char buf[24];
+            snprintf(buf, sizeof buf, "%016llx", (unsigned long long)h);
+            romMark = buf;
+        }
         core = mCoreCreate(g.isGb ? mPLATFORM_GB : mPLATFORM_GBA);
         if (!core || !core->init(core))
         {
@@ -1040,6 +1058,12 @@ struct App
             // Without a static IPS widescreen patch, keep mGBA at 240x160 so pk_wide rebuilds wide views cleanly.
             wideExtra = !g.patch.empty() ? WantedExtra() : 0;
             mCoreConfigSetIntValue(&core->config, "gba.wideExtra", wideExtra);
+        }
+        sessionMark = romMark + ":" + std::to_string(wideExtra);
+        {
+            int ow = 0, oh = 0;
+            if (ren) SDL_GetRendererOutputSize(ren, &ow, &oh);
+            fprintf(stderr, "[gba] wide columns each side at the start: %d (ASPECT RATIO %s, window %dx%d, patch %s)\n", wideExtra, set.Get("widescreen").c_str(), ow, oh, g.patch.empty() ? "none" : "on");
         }
         mCoreLoadConfig(core);
         core->setVideoBuffer(core, video.data(), MaxW);
@@ -1145,6 +1169,7 @@ struct App
     void Stop()
     {
         if (!core) return;
+        FinishSaveInProgress(3000);
         CancelPauseTouch();
 #ifdef GBAW_EMBEDDED
         SaveAutomatic();
@@ -1283,6 +1308,7 @@ struct App
         }
         const bool ok = mCoreLoadStateNamed(core, vf, SAVESTATE_RTC);
         vf->close(vf);
+        if (ok) { narrowCheckUntil = gameFrames + 600; bothBlackFrames = 0; shiny.Reset(); }
         if (ok) companion.OnReset(core);
         if (ok && (DynamicWide1x() || ZoomOn()))
         {
@@ -1298,7 +1324,35 @@ struct App
         if (ok && raReady && ra->reset) ra->reset(ra->ud);
 #endif
     }
+    void FinishSaveInProgress(unsigned maxMs)
+    {
+        if (!core || core->platform(core) != mPLATFORM_GBA) return;
+        struct GBA* gba = (struct GBA*)core->board;
+        if (!gba->memory.savedata.dirty) return;
+        const Uint32 start = SDL_GetTicks();
+        core->setKeys(core, 0);
+        int ran = 0;
+        while (gba->memory.savedata.dirty && SDL_GetTicks() - start < maxMs)
+        {
+            core->runFrame(core);
+            ran++;
+        }
+        fprintf(stderr, "[save] let the save in progress finish: %d frames%s\n", ran, gba->memory.savedata.dirty ? " (time up)" : "");
+    }
+
 #ifdef GBAW_EMBEDDED
+    std::string SaveMark() const
+    {
+        if (!core || core->platform(core) != mPLATFORM_GBA) return "";
+        const struct GBA* gba = (const struct GBA*)core->board;
+        if (!gba->memory.savedata.data) return "";
+        const size_t n = GBASavedataSize(&gba->memory.savedata);
+        uint64_t h = 1469598103934665603ull;
+        for (size_t i = 0; i < n; i++) { h ^= gba->memory.savedata.data[i]; h *= 1099511628211ull; }
+        char buf[24];
+        snprintf(buf, sizeof buf, "%016llx", (unsigned long long)h);
+        return buf;
+    }
     void SaveAutomatic()
     {
         if (!core || autoStatePath.empty() || set.Get("auto_state") != "1" || autoStateBlocked || !autoStatePlayed) return;
@@ -1310,6 +1364,13 @@ struct App
         });
         autoStateTimer.Saved(SDL_GetTicks());
         fprintf(stderr, "[auto-state gba] %s frame=%llu\n", ok ? "saved" : "failed; previous kept", gameFrames);
+        if (ok)
+        {
+            const std::string mark = SaveMark();
+            fprintf(stderr, "[auto-state gba] save mark %s\n", mark.c_str());
+            if (FILE* f = fopen((autoStatePath + ".save").c_str(), "wb")) { fputs(mark.c_str(), f); fclose(f); }
+            if (FILE* f = fopen((autoStatePath + ".rom").c_str(), "wb")) { fputs(sessionMark.c_str(), f); fclose(f); }
+        }
         if (!ok)
         {
             autoStateBlocked = true;
@@ -1319,6 +1380,27 @@ struct App
     bool ResumeAutomatic()
     {
         if (set.Get("auto_resume") != "1" || autoStatePath.empty() || !AutoState::Present(autoStatePath)) return true;
+        {
+            char kept[40] = "";
+            if (FILE* f = fopen((autoStatePath + ".save").c_str(), "rb")) { const size_t r = fread(kept, 1, sizeof kept - 1, f); kept[r] = 0; fclose(f); }
+            const std::string now = SaveMark();
+            if (kept[0] && !now.empty() && now != kept)
+            {
+                fprintf(stderr, "[auto-state gba] the save changed since the automatic state: started from the save\n");
+                Toast("SAVE CHANGED SINCE YOU LEFT - STARTED FROM THE SAVE");
+                return true;
+            }
+        }
+        {
+            char made[64] = "";
+            if (FILE* f = fopen((autoStatePath + ".rom").c_str(), "rb")) { const size_t r = fread(made, 1, sizeof made - 1, f); made[r] = 0; fclose(f); }
+            if (made[0] && !sessionMark.empty() && sessionMark != made)
+            {
+                fprintf(stderr, "[auto-state gba] made with the game running another way (%s, now %s: its width or an update): started from the save\n", made, sessionMark.c_str());
+                Toast("WIDESCREEN CHANGED SINCE YOU LEFT - STARTED FROM THE SAVE", 5000);
+                return true;
+            }
+        }
         VFile* before = VFileMemChunk(nullptr, 0);
         if (!before || !mCoreSaveStateNamed(core, before, SAVESTATE_RTC))
         {
@@ -1342,6 +1424,14 @@ struct App
         }
         before->close(before);
         autoStatePlayed = true;
+        narrowCheckUntil = gameFrames + 600;
+        bothBlackFrames = 0;
+        {
+            char made[64] = "";
+            if (FILE* f = fopen((autoStatePath + ".rom").c_str(), "rb")) { const size_t r = fread(made, 1, sizeof made - 1, f); made[r] = 0; fclose(f); }
+            if (made[0]) sessionMark = made;
+        }
+        shiny.Reset();
         camera.Reset();
         companion.OnReset(core);
         if (DynamicWide1x() || ZoomOn()) { pk_wide_jump(core, frame240.data()); zoomShown = false; }
@@ -1480,26 +1570,63 @@ struct App
     }
 
     // Keys held for the game.
+#ifdef GBAW_EMBEDDED
+    bool PadIn(int in) const
+    {
+        if (in < 0) return false;
+        if (in == Controls::IN_LT) return pads.Axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000;
+        if (in == Controls::IN_RT) return pads.Axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000;
+        return in < Controls::IN_LT && pads.Button((SDL_GameControllerButton)in);
+    }
+    bool PadAct(int a) const { return PadIn(ctl.Pad(a, ByLabel())); }
+    bool KeyAct(int a) const { return ctl.KeyCustom(a) && ctl.Key(a) > 0 && ctl.Key(a) < SDL_NUM_SCANCODES && key[ctl.Key(a)]; }
+    bool KeyOwnedByCustom(int sc) const
+    {
+        for (int a = 0; a < Controls::COUNT; a++)
+            if (ctl.KeyCustom(a) && ctl.Key(a) == sc) return true;
+        return false;
+    }
+    bool DefaultKey(int sc) const { return key[sc] && !KeyOwnedByCustom(sc); }
+#else
+    bool DefaultKey(int sc) const { return key[sc]; }
+#endif
     uint32_t GameKeys() const
     {
         uint32_t k = 0;
         auto on = [&](GbaKey g) { k |= 1u << g; };
-        if (key[SDL_SCANCODE_X]) on(K_A);
-        if (key[SDL_SCANCODE_Z]) on(K_B);
-        if (key[SDL_SCANCODE_BACKSPACE] || key[SDL_SCANCODE_RSHIFT]) on(K_SELECT);
-        if (key[SDL_SCANCODE_RETURN] || key[SDL_SCANCODE_KP_ENTER]) on(K_START);
-        if (key[SDL_SCANCODE_RIGHT]) on(K_RIGHT);
-        if (key[SDL_SCANCODE_LEFT]) on(K_LEFT);
-        if (key[SDL_SCANCODE_UP]) on(K_UP);
-        if (key[SDL_SCANCODE_DOWN]) on(K_DOWN);
-        if (key[SDL_SCANCODE_W] || key[SDL_SCANCODE_S]) on(K_R);
-        if (key[SDL_SCANCODE_Q] || key[SDL_SCANCODE_A]) on(K_L);
+#ifdef GBAW_EMBEDDED
+        {
+            const std::pair<int, GbaKey> custom[] = { { Controls::A, K_A }, { Controls::B, K_B }, { Controls::L, K_L }, { Controls::R, K_R },
+                { Controls::START, K_START }, { Controls::SELECT, K_SELECT }, { Controls::UP, K_UP }, { Controls::DOWN, K_DOWN },
+                { Controls::LEFT, K_LEFT }, { Controls::RIGHT, K_RIGHT } };
+            for (const auto& c : custom) if (KeyAct(c.first)) on(c.second);
+        }
+#endif
+        if (DefaultKey(SDL_SCANCODE_X)) on(K_A);
+        if (DefaultKey(SDL_SCANCODE_Z)) on(K_B);
+        if (DefaultKey(SDL_SCANCODE_BACKSPACE) || DefaultKey(SDL_SCANCODE_RSHIFT)) on(K_SELECT);
+        if (DefaultKey(SDL_SCANCODE_RETURN) || DefaultKey(SDL_SCANCODE_KP_ENTER)) on(K_START);
+        if (DefaultKey(SDL_SCANCODE_RIGHT)) on(K_RIGHT);
+        if (DefaultKey(SDL_SCANCODE_LEFT)) on(K_LEFT);
+        if (DefaultKey(SDL_SCANCODE_UP)) on(K_UP);
+        if (DefaultKey(SDL_SCANCODE_DOWN)) on(K_DOWN);
+        if (DefaultKey(SDL_SCANCODE_W) || DefaultKey(SDL_SCANCODE_S)) on(K_R);
+        if (DefaultKey(SDL_SCANCODE_Q) || DefaultKey(SDL_SCANCODE_A)) on(K_L);
         const bool byLabel = ByLabel();
+#ifdef GBAW_EMBEDDED
+        (void)byLabel;
+        if (PadAct(Controls::A)) on(K_A);
+        if (PadAct(Controls::B)) on(K_B);
+        {
+            // START BUTTON: PAUSE MENU (start) or GBA START. The other is START and SELECT together.
+            const bool st = PadAct(Controls::START), sel = PadAct(Controls::SELECT);
+#else
         if (pads.Button(byLabel ? SDL_CONTROLLER_BUTTON_A : SDL_CONTROLLER_BUTTON_B)) on(K_A);
         if (pads.Button(byLabel ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A)) on(K_B);
         {
             // START BUTTON: PAUSE MENU (start) or GBA START. The other is START and SELECT together.
             const bool st = pads.Button(SDL_CONTROLLER_BUTTON_START), sel = pads.Button(SDL_CONTROLLER_BUTTON_BACK);
+#endif
             const Uint32 now = SDL_GetTicks();
             const bool stAlone = (st && !sel && !comboOn && now - plusAt >= 150) || (int32_t)(plusPulse - now) > 0;
             const bool selAlone = (sel && !st && !comboOn && now - minusAt >= 150) || (int32_t)(minusPulse - now) > 0;
@@ -1514,8 +1641,20 @@ struct App
                 else if (selAlone) on(K_SELECT);
             }
         }
+#ifdef GBAW_EMBEDDED
+        if (PadAct(Controls::L)) on(K_L);
+        if (PadAct(Controls::R)) on(K_R);
+        if (ctl.PadCustom())
+        {
+            if (PadAct(Controls::UP)) on(K_UP);
+            if (PadAct(Controls::DOWN)) on(K_DOWN);
+            if (PadAct(Controls::LEFT)) on(K_LEFT);
+            if (PadAct(Controls::RIGHT)) on(K_RIGHT);
+        }
+#else
         if (pads.Button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) on(K_L);
         if (pads.Button(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) on(K_R);
+#endif
         const int d = pads.Dirs();
         if (d & 1) on(K_UP);
         if (d & 2) on(K_DOWN);
@@ -1525,7 +1664,11 @@ struct App
     }
     bool FastDown() const
     {
-        return key[SDL_SCANCODE_LSHIFT] || pads.Axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000;
+#ifdef GBAW_EMBEDDED
+        return DefaultKey(SDL_SCANCODE_LSHIFT) || KeyAct(Controls::FAST) || PadAct(Controls::FAST);
+#else
+        return DefaultKey(SDL_SCANCODE_LSHIFT) || pads.Axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000;
+#endif
     }
     bool FastForward() const
     {
@@ -1725,6 +1868,7 @@ struct App
             const int e = !game.patch.empty() ? WantedExtra() : 0;
             if (e != wideExtra)
             {
+                fprintf(stderr, "[gba] wide columns each side: %d (was %d; ASPECT RATIO %s, patch %s)\n", e, wideExtra, set.Get("widescreen").c_str(), game.patch.empty() ? "none" : "on");
                 wideExtra = e;
                 mCoreConfigSetIntValue(&core->config, "gba.wideExtra", wideExtra);
                 core->reloadConfigOption(core, "gba.wideExtra", nullptr);
@@ -2296,6 +2440,7 @@ struct App
         else if (item == "RESET GAME")
         {
             core->reset(core);
+            shiny.Reset();
             camera.Reset();
             companion.OnReset(core);
             if (DynamicWide1x() || ZoomOn()) { pk_wide_jump(core, frame240.data()); zoomShown = false; }
@@ -2500,7 +2645,48 @@ struct App
             return;
         }
         const int cw = CoreW(), ch = CoreH();
-        const int w = cw + 2 * (game.isGb ? 0 : wideExtra);
+        if (!game.isGb && wideExtra > 0)
+        {
+            bool rightBlack = true, leftBlack = true;
+            for (int y = 0; y < GbaH && (rightBlack || leftBlack); y += 4)
+            {
+                for (int x = GbaW; x < GbaW + 2 * wideExtra && rightBlack; x += 2)
+                    if (video[(size_t)y * MaxW + x] & 0xFFFFFF) rightBlack = false;
+                for (int x = 0; x < 2 * wideExtra && leftBlack; x += 2)
+                    if (video[(size_t)y * MaxW + x] & 0xFFFFFF) leftBlack = false;
+            }
+            if (rightBlack && !leftBlack) { if (narrowFrames < 1000) narrowFrames++; wideAgainFrames = 0; }
+            else if (narrowFrames >= 60 && ++wideAgainFrames < 30) {}
+            else { narrowFrames = 0; wideAgainFrames = 0; }
+            if (narrowCheckUntil && gameFrames < narrowCheckUntil)
+            {
+                bool outerBlack = true, middleLit = false;
+                for (int y = 0; y < GbaH && outerBlack; y += 4)
+                    for (int x = 0; x < wideExtra && outerBlack; x += 2)
+                        if ((video[(size_t)y * MaxW + x] & 0xFFFFFF) || (video[(size_t)y * MaxW + GbaW + wideExtra + x] & 0xFFFFFF)) outerBlack = false;
+                for (int y = 0; y < GbaH && !middleLit; y += 8)
+                    for (int x = wideExtra; x < wideExtra + GbaW && !middleLit; x += 8)
+                        if (video[(size_t)y * MaxW + x] & 0xFFFFFF) middleLit = true;
+                bothBlackFrames = outerBlack && middleLit ? bothBlackFrames + 1 : 0;
+                if (bothBlackFrames == 120)
+                {
+                    narrowCheckUntil = 0;
+                    fprintf(stderr, "[gba] the state loaded draws 240 columns: made without widescreen; not kept as the automatic state\n");
+                    if (autoStatePlayed && !autoStatePath.empty())
+                    {
+                        autoStateBlocked = true;
+                        std::remove(autoStatePath.c_str());
+                        std::remove((autoStatePath + ".save").c_str());
+                        std::remove((autoStatePath + ".rom").c_str());
+                    }
+                    Toast("THIS STATE WAS MADE WITHOUT WIDESCREEN. SAVE IN THE GAME, THEN START IT AGAIN FOR WIDESCREEN", 8000);
+                }
+            }
+            else narrowCheckUntil = 0;
+            if (narrowFrames == 60) fprintf(stderr, "[gba] the game draws 240 columns, not the wide picture: shown centred (#303)\n");
+        }
+        else { narrowFrames = 0; wideAgainFrames = 0; }
+        const int w = (!game.isGb && narrowFrames >= 60) ? GbaW : cw + 2 * (game.isGb ? 0 : wideExtra);
         int ow, oh;
         SDL_GetRendererOutputSize(ren, &ow, &oh);
         const std::string scaling = set.Get("scaling");
@@ -3074,6 +3260,7 @@ struct App
 #ifdef GBAW_EMBEDDED
             case SDL_APP_WILLENTERBACKGROUND:
             case SDL_APP_TERMINATING:
+                FinishSaveInProgress(1500);
                 SaveAutomatic();
                 break;
 #endif
@@ -3488,6 +3675,12 @@ struct App
                 quit = true;
                 l.done = 2;
             }
+            if (l.what == "set" && down)
+            {
+                const size_t eq = l.arg.find('=');
+                if (eq != std::string::npos) set.values[l.arg.substr(0, eq)] = l.arg.substr(eq + 1);
+                l.done = 2;
+            }
         }
     }
     void ScriptShots()
@@ -3503,6 +3696,15 @@ struct App
     }
 
     // -----------------------------------------------------------------------------------------
+
+    int AudioGuard()
+    {
+        if (!audio || have.freq <= 0) return 0;
+        const double frameBytes = have.freq / Fps * 4;
+        const double target = std::max(frameBytes * 4, have.samples * 4.0 * 2);
+        const double queued = SDL_GetQueuedAudioSize(audio);
+        return queued < target * 0.75 ? -1 : queued > target * 1.4 ? 1 : 0;
+    }
 
     int Run()
     {
@@ -3521,6 +3723,8 @@ struct App
         int perFrame = 1; // pictures for each GBA frame
         const bool canLock = realTime && !getenv("GBAW_TEST_CLOCK");
         bool lockToVsync = false;
+        int catchUps = 0;
+        PresentClock presentClock;
         int vsyncCount = 0, lastEven = 0;
         if (realTime) Note("screen %d Hz", refresh);
         Uint64 vsyncCheckStart = SDL_GetPerformanceCounter();
@@ -3578,6 +3782,13 @@ struct App
                 if (lockToVsync)
                     run = ++vsyncCount >= perFrame ? 1 : 0;
                 if (run && lockToVsync) vsyncCount = 0;
+                if (lockToVsync && audio && !FastForward() && SceneSpeed() <= 1)
+                {
+                    const int g = AudioGuard();
+                    if (g < 0 && catchUps < 2) { run += 1; catchUps++; }
+                    else if (g > 0 && run) { run = 0; vsyncCount = perFrame - 1; }
+                    if (g >= 0) catchUps = 0;
+                }
                 if (realTime && !lockToVsync)
                 {
                     due += dt * Fps;
@@ -3587,6 +3798,13 @@ struct App
                     {
                         run = 4; // (after a stall: carry on rather than racing to catch up)
                         due = 0;
+                    }
+                    if (audio && !FastForward() && SceneSpeed() <= 1)
+                    {
+                        const int g = AudioGuard();
+                        if (g < 0 && catchUps < 2) { run += 1; catchUps++; }
+                        else if (g > 0 && run > 0) { run -= 1; due = 0; }
+                        if (g >= 0) catchUps = 0;
                     }
                 }
                 int speed = FastForward() ? std::max(2, set.Int("ff_speed")) : SceneSpeed();
@@ -3629,8 +3847,15 @@ struct App
 #endif
             Draw();
             if (testMode) ScriptShots();
+            const Uint64 beforePresent = SDL_GetPerformanceCounter();
             SDL_RenderPresent(ren);
-            if (canLock && ++vsyncCheckFrames == 120)
+            const bool wasUnpaced = presentClock.unpaced;
+            if (realTime && presentClock.Observe((double)(SDL_GetPerformanceCounter() - beforePresent) / freq))
+            {
+                lockToVsync = false;
+                if (!wasUnpaced) Note("vsync returned immediately; pacing pictures at 60 a second");
+            }
+            if (canLock && !presentClock.unpaced && ++vsyncCheckFrames == 120)
             {
                 const double secs = (double)(SDL_GetPerformanceCounter() - vsyncCheckStart) / SDL_GetPerformanceFrequency();
                 const double rate = 120 / std::max(secs, 0.001);
@@ -3683,9 +3908,16 @@ struct App
             }
             if (realTime && !lockToVsync)
             {
-                // (No vsync, or not at 60 Hz: don't spin faster than needed.)
-                const double spent = (double)(SDL_GetPerformanceCounter() - now) / freq;
-                if (spent < 0.002) SDL_Delay(1);
+                const Uint64 at = SDL_GetPerformanceCounter();
+                const double spent = (double)(at - now) / freq;
+                const double wait = presentClock.Until((double)at / freq);
+                if (wait > 0)
+                {
+                    if (wait > 0.004) SDL_Delay((Uint32)((wait - 0.003) * 1000));
+                    const Uint64 until = at + (Uint64)(wait * freq);
+                    while (SDL_GetPerformanceCounter() < until) std::this_thread::yield();
+                }
+                else if (spent < 0.002) SDL_Delay(1);
             }
             frame++;
         }
@@ -3808,6 +4040,13 @@ bool Play(const std::string& file, const Options& o)
     app->uiHost = o.ui;
     app->hostAccent = o.accent;
     app->UseFolders(o.roms, o.saves, o.data, o.states, o.cacheDir, o.cheatsDir);
+    if (!o.controls.empty())
+    {
+        app->ctl.Load(o.controls);
+        int keys = 0;
+        for (int a = 0; a < Controls::COUNT; a++) keys += app->ctl.KeyCustom(a);
+        fprintf(stderr, "[gba] keys and buttons: %d keys changed, controller %s\n", keys, app->ctl.PadCustom() ? "changed" : "as it comes");
+    }
     if (const char* script = getenv("GBAW_TEST_SCRIPT"))
         if (*script) app->LoadScript(script);
     if (!app->OpenWindow(o.fullscreen ? 0 : o.w, o.fullscreen ? 0 : o.h, o.fullscreen ? 1 : 0))

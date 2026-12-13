@@ -47,6 +47,26 @@ public:
 private:
     friend void GPU3D::DoSavestate(Savestate* file) noexcept;
     friend struct WideAccess; // ssrecomp: the widescreen renderer shares pixel shading
+
+    // ssrecomp: the Render* registers and tables of GPU3D -- the values the 3D picture is
+    // rasterised with -- in the same names, copied when a picture is started (TakeRenderRegs).
+    // GPU3D::VBlank writes the live ones on every frame; the picture reads these, so a frame that
+    // runs while it is drawn cannot change the values halfway down it.
+    struct RenderRegs
+    {
+        u32 RenderDispCnt;
+        u8 RenderAlphaRef;
+        u16 RenderToonTable[32];
+        u16 RenderEdgeTable[8];
+        u32 RenderFogColor;
+        u32 RenderFogOffset;
+        u32 RenderFogShift;
+        u8 RenderFogDensityTable[34];
+        u32 RenderClearAttr1;
+        u32 RenderClearAttr2;
+    };
+    RenderRegs Regs;
+    void TakeRenderRegs(const GPU3D& gpu3d);
     // Notes on the interpolator:
     //
     // This is a theory on how the DS hardware interpolates values. It matches hardware output
@@ -424,7 +444,7 @@ private:
         s32 ycoverage, ycov_incr;
     };
 
-    u32 AlphaBlend(const GPU3D& gpu3d, u32 srccolor, u32 dstcolor, u32 alpha) const noexcept;
+    u32 AlphaBlend(const RenderRegs& gpu3d, u32 srccolor, u32 dstcolor, u32 alpha) const noexcept;
 
     struct RendererPolygon
     {
@@ -441,15 +461,15 @@ private:
     RendererPolygon PolygonList[2048];
     void TextureLookup(const GPU& gpu, u32 texparam, u32 texpal, s16 s, s16 t, u16* color, u8* alpha) const;
     u32 RenderPixel(const GPU& gpu, const Polygon* polygon, u8 vr, u8 vg, u8 vb, s16 s, s16 t) const;
-    void PlotTranslucentPixel(const GPU3D& gpu3d, u32 pixeladdr, u32 color, u32 z, u32 polyattr, u32 shadow);
+    void PlotTranslucentPixel(const RenderRegs& gpu3d, u32 pixeladdr, u32 color, u32 z, u32 polyattr, u32 shadow);
     void SetupPolygonLeftEdge(RendererPolygon* rp, s32 y) const;
     void SetupPolygonRightEdge(RendererPolygon* rp, s32 y) const;
     void SetupPolygon(RendererPolygon* rp, Polygon* polygon) const;
-    void RenderShadowMaskScanline(const GPU3D& gpu3d, RendererPolygon* rp, s32 y);
+    void RenderShadowMaskScanline(const RenderRegs& gpu3d, RendererPolygon* rp, s32 y);
     void RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s32 y);
     void RenderScanline(const GPU& gpu, s32 y, int npolys);
-    u32 CalculateFogDensity(const GPU3D& gpu3d, u32 pixeladdr) const;
-    void ScanlineFinalPass(const GPU3D& gpu3d, s32 y);
+    u32 CalculateFogDensity(const RenderRegs& gpu3d, u32 pixeladdr) const;
+    void ScanlineFinalPass(const RenderRegs& gpu3d, s32 y);
     void ClearBuffers(const GPU& gpu);
     void RenderPolygons(const GPU& gpu, bool threaded, Polygon** polygons, int npolys);
 
@@ -492,6 +512,23 @@ private:
     Platform::Thread* RenderThread;
     std::atomic_bool RenderThreadRunning;
     std::atomic_bool RenderThreadRendering;
+
+    // ssrecomp: a frame has been handed to the render thread and its end (Sema_RenderDone) has
+    // not been taken yet. Read and written by the emulation thread only.
+    bool RenderOutstanding = false;
+
+    // ssrecomp: the list a picture is drawn from while fast forward's hidden frames run, copied
+    // out of the DS's polygon and vertex memory (HandListToThread). One of those frames can flush
+    // a new list, and GPU3D::VBlank then swaps the banks: the game's next geometry lands in the
+    // bank the picture is drawn from. The copy is what that cannot reach. ThreadCopy says the
+    // picture handed to the thread is the copy; emulation thread only, like RenderOutstanding.
+    static constexpr int NumCopyVertices = 6144; // (the DS's own limit for one list)
+    static constexpr int NumVertexSlots = 6144 * 3; // (two banks, and the in-between frame's)
+    Polygon CopyPolygons[2048];
+    Vertex CopyVertices[NumCopyVertices];
+    u16 CopyVertexIndex[NumVertexSlots];
+    bool ThreadCopy = false;
+    bool HandListToThread(const GPU3D& gpu3d);
 
     // Used by the main thread to tell the render thread to start rendering a frame
     Platform::Semaphore* Sema_RenderStart;

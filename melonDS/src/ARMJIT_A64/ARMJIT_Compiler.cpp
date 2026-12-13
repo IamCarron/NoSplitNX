@@ -21,6 +21,7 @@
 #endif
 
 #include "ARMJIT_Compiler.h"
+#include <vector>
 
 #include "../ARMJIT_Internal.h"
 #include "../ARMInterpreter.h"
@@ -221,26 +222,38 @@ void Compiler::PopRegs(bool saveHiRegs, bool saveRegsToBeChanged)
 // (The code memory's two mappings, kept so that they can be given back at the program's end even if
 // the compiler is never destroyed: the Homebrew Menu cannot take the memory back while they are
 // there, and the console stays black instead of showing the game list.)
-static void* g_jitRW = nullptr;
-static void* g_jitRX = nullptr;
-static void* g_jitBase = nullptr;
-static bool g_jitCode = false, g_jitView = false;
-extern "C" void SsrJitRelease()
+// (Each compiler's, kept in a list: a second console made in the same run (a reset, a test's
+// reference console) has its own, and keeping only the newest left the first one's mapped, so the
+// Homebrew Menu could not take the memory back and stopped with an error on QUIT, 2001-0106.)
+struct SsrJitMem { void* rw; void* rx; void* base; bool code, view; };
+static std::vector<SsrJitMem> g_jitMems;
+static void SsrJitReleaseOne(SsrJitMem& m)
 {
     constexpr size_t JitMemSize = ARMJIT_Global::CodeMemorySliceSize;
-    if (g_jitView)
+    if (m.view)
     {
-        const Result r = svcUnmapProcessMemory(g_jitRW, envGetOwnProcessHandle(), (u64)g_jitRX, JitMemSize);
+        const Result r = svcUnmapProcessMemory(m.rw, envGetOwnProcessHandle(), (u64)m.rx, JitMemSize);
         fprintf(stderr, "[jit] writable view unmapped: 0x%x\n", (unsigned)r);
-        g_jitView = false;
+        m.view = false;
     }
-    if (g_jitCode)
+    if (m.code)
     {
-        const Result r = svcUnmapProcessCodeMemory(envGetOwnProcessHandle(), (u64)g_jitRX, (u64)g_jitBase, JitMemSize);
+        const Result r = svcUnmapProcessCodeMemory(envGetOwnProcessHandle(), (u64)m.rx, (u64)m.base, JitMemSize);
         fprintf(stderr, "[jit] code memory unmapped: 0x%x\n", (unsigned)r);
-        if (R_SUCCEEDED(r)) free(g_jitBase);
-        g_jitCode = false;
+        if (R_SUCCEEDED(r)) free(m.base);
+        m.code = false;
     }
+}
+static void SsrJitReleaseFor(void* rx)
+{
+    for (size_t i = 0; i < g_jitMems.size(); i++)
+        if (g_jitMems[i].rx == rx) { SsrJitReleaseOne(g_jitMems[i]); g_jitMems.erase(g_jitMems.begin() + i); break; }
+    fflush(stderr);
+}
+extern "C" void SsrJitRelease()
+{
+    for (SsrJitMem& m : g_jitMems) SsrJitReleaseOne(m);
+    g_jitMems.clear();
     fflush(stderr);
 }
 #endif
@@ -279,7 +292,7 @@ Compiler::Compiler(melonDS::NDS& nds) : Arm64Gen::ARM64XEmitter(), NDS(nds)
     // (Each step says in the log whether it worked: on the Switch nothing else would.)
     Result rc = JitRXStart ? svcMapProcessCodeMemory(envGetOwnProcessHandle(), (u64)JitRXStart, (u64)JitRWBase, JitMemSize) : (Result)-1;
     fprintf(stderr, "[jit] code memory at %p: 0x%x\n", JitRXStart, (unsigned)rc);
-    if (R_SUCCEEDED(rc)) { g_jitRX = JitRXStart; g_jitRW = JitRWStart; g_jitBase = JitRWBase; g_jitCode = true; }
+    if (R_SUCCEEDED(rc)) g_jitMems.push_back({ JitRWStart, JitRXStart, JitRWBase, true, false });
     if (R_SUCCEEDED(rc))
     {
         rc = svcSetProcessMemoryPermission(envGetOwnProcessHandle(), (u64)JitRXStart, JitMemSize, Perm_Rx);
@@ -289,7 +302,7 @@ Compiler::Compiler(melonDS::NDS& nds) : Arm64Gen::ARM64XEmitter(), NDS(nds)
     {
         rc = svcMapProcessMemory(JitRWStart, envGetOwnProcessHandle(), (u64)JitRXStart, JitMemSize);
         fprintf(stderr, "[jit] writable view at %p: 0x%x\n", JitRWStart, (unsigned)rc);
-        if (R_SUCCEEDED(rc)) g_jitView = true;
+        if (R_SUCCEEDED(rc) && !g_jitMems.empty() && g_jitMems.back().rx == JitRXStart) g_jitMems.back().view = true;
     }
     fflush(stderr);
 
@@ -506,7 +519,7 @@ Compiler::Compiler(melonDS::NDS& nds) : Arm64Gen::ARM64XEmitter(), NDS(nds)
 Compiler::~Compiler()
 {
 #ifdef __SWITCH__
-    SsrJitRelease();
+    SsrJitReleaseFor(JitRXStart); // (its own: another compiler's stays)
 #endif
 
     if (CodeMemBase) ARMJIT_Global::FreeCodeMem(CodeMemBase);

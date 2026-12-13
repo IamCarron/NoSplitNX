@@ -165,6 +165,7 @@ struct Host
 // Plays the GBA game, with RetroAchievements when this build can reach the server.
 inline bool Play(const std::string& rom, GbaWide::Options& o, const std::string& cfg)
 {
+    o.controls = cfg; // (KEYS AND BUTTONS from the same file, FD-04)
     if (!Achievements::Available()) return GbaWide::Play(rom, o);
     Host host(cfg);
     o.achievements = &host.api;

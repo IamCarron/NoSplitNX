@@ -24,8 +24,11 @@
 #include <string.h>
 #include "NDS.h"
 #include "GPU.h"
+#include "GPU3D_WideGpu.h"
 
 extern bool rc_3d_render_skip; // ssrecomp: GPU.cpp
+extern bool rc_frame_hidden;   // ssrecomp: GPU.cpp
+extern bool rc_3d_line_unseen; // ssrecomp: GPU.cpp
 
 namespace melonDS
 {
@@ -88,6 +91,11 @@ void SoftRenderer::SetupRenderThread(GPU& gpu)
     {
         StopRenderThread();
     }
+
+    // (Whatever the render thread was drawing, its end has been taken above (or its thread has
+    // stopped): nothing is owed to RenderOutstanding.)
+    RenderOutstanding = false;
+    ThreadCopy = false;
 }
 
 void SoftRenderer::EnableRenderThread()
@@ -95,6 +103,12 @@ void SoftRenderer::EnableRenderThread()
     if (Threaded && Sema_RenderStart)
     {
         Platform::Semaphore_Post(Sema_RenderStart);
+        // (This is a frame the render thread draws, and its end will be taken by VCount144 or by
+        // RenderFrame. It is drawn from the list as it stands, like any picture after a reset or
+        // a savestate load, so a flush still waits for it: once, when fast forward begins on a
+        // picture that was already in flight.)
+        RenderOutstanding = true;
+        ThreadCopy = false;
     }
 }
 
@@ -139,6 +153,24 @@ void SoftRenderer::SetThreaded(bool threaded, GPU& gpu) noexcept
         SetupRenderThread(gpu);
         EnableRenderThread();
     }
+}
+
+// ssrecomp: the registers and tables the picture about to be drawn is rasterised with, copied out
+// of GPU3D. GPU3D::VBlank writes those on every frame (the set RenderRegistersChange lists); the
+// picture reads this copy instead, so nothing VBlank writes while it is drawn reaches it: not a
+// flush's bank swap, not a register the game changed on a fast-forward frame before the one shown.
+void SoftRenderer::TakeRenderRegs(const GPU3D& d)
+{
+    Regs.RenderDispCnt = d.RenderDispCnt;
+    Regs.RenderAlphaRef = d.RenderAlphaRef;
+    memcpy(Regs.RenderToonTable, d.RenderToonTable, sizeof(Regs.RenderToonTable));
+    memcpy(Regs.RenderEdgeTable, d.RenderEdgeTable, sizeof(Regs.RenderEdgeTable));
+    Regs.RenderFogColor = d.RenderFogColor;
+    Regs.RenderFogOffset = d.RenderFogOffset;
+    Regs.RenderFogShift = d.RenderFogShift;
+    memcpy(Regs.RenderFogDensityTable, d.RenderFogDensityTable, sizeof(Regs.RenderFogDensityTable));
+    Regs.RenderClearAttr1 = d.RenderClearAttr1;
+    Regs.RenderClearAttr2 = d.RenderClearAttr2;
 }
 
 void SoftRenderer::TextureLookup(const GPU& gpu, u32 texparam, u32 texpal, s16 s, s16 t, u16* color, u8* alpha) const
@@ -424,7 +456,7 @@ bool DepthTest_LessThan_FrontFacing(s32 dstz, s32 z, u32 dstattr)
     return false;
 }
 
-u32 SoftRenderer::AlphaBlend(const GPU3D& gpu3d, u32 srccolor, u32 dstcolor, u32 alpha) const noexcept
+u32 SoftRenderer::AlphaBlend(const RenderRegs& gpu3d, u32 srccolor, u32 dstcolor, u32 alpha) const noexcept
 {
     u32 dstalpha = dstcolor >> 24;
 
@@ -464,7 +496,7 @@ u32 SoftRenderer::RenderPixel(const GPU& gpu, const Polygon* polygon, u8 vr, u8 
 
     if (blendmode == 2)
     {
-        if (gpu.GPU3D.RenderDispCnt & (1<<1))
+        if (Regs.RenderDispCnt & (1<<1))
         {
             // highlight mode: color is calculated normally
             // except all vertex color components are set
@@ -478,7 +510,7 @@ u32 SoftRenderer::RenderPixel(const GPU& gpu, const Polygon* polygon, u8 vr, u8 
         {
             // toon mode: vertex color is replaced by toon color
 
-            u16 tooncolor = gpu.GPU3D.RenderToonTable[vr >> 1];
+            u16 tooncolor = Regs.RenderToonTable[vr >> 1];
 
             vr = (tooncolor << 1) & 0x3E; if (vr) vr++;
             vg = (tooncolor >> 4) & 0x3E; if (vg) vg++;
@@ -486,7 +518,7 @@ u32 SoftRenderer::RenderPixel(const GPU& gpu, const Polygon* polygon, u8 vr, u8 
         }
     }
 
-    if ((gpu.GPU3D.RenderDispCnt & (1<<0)) && (((polygon->TexParam >> 26) & 0x7) != 0))
+    if ((Regs.RenderDispCnt & (1<<0)) && (((polygon->TexParam >> 26) & 0x7) != 0))
     {
         u8 tr, tg, tb;
 
@@ -539,9 +571,9 @@ u32 SoftRenderer::RenderPixel(const GPU& gpu, const Polygon* polygon, u8 vr, u8 
         a = polyalpha;
     }
 
-    if ((blendmode == 2) && (gpu.GPU3D.RenderDispCnt & (1<<1)))
+    if ((blendmode == 2) && (Regs.RenderDispCnt & (1<<1)))
     {
-        u16 tooncolor = gpu.GPU3D.RenderToonTable[vr >> 1];
+        u16 tooncolor = Regs.RenderToonTable[vr >> 1];
 
         vr = (tooncolor << 1) & 0x3E; if (vr) vr++;
         vg = (tooncolor >> 4) & 0x3E; if (vg) vg++;
@@ -562,7 +594,7 @@ u32 SoftRenderer::RenderPixel(const GPU& gpu, const Polygon* polygon, u8 vr, u8 
     return r | (g << 8) | (b << 16) | (a << 24);
 }
 
-void SoftRenderer::PlotTranslucentPixel(const GPU3D& gpu3d, u32 pixeladdr, u32 color, u32 z, u32 polyattr, u32 shadow)
+void SoftRenderer::PlotTranslucentPixel(const RenderRegs& gpu3d, u32 pixeladdr, u32 color, u32 z, u32 polyattr, u32 shadow)
 {
     u32 dstattr = AttrBuffer[pixeladdr];
     u32 attr = (polyattr & 0xE0F0) | ((polyattr >> 8) & 0xFF0000) | (1<<22) | (dstattr & 0xFF001F0F);
@@ -708,7 +740,7 @@ void SoftRenderer::SetupPolygon(SoftRenderer::RendererPolygon* rp, Polygon* poly
     }
 }
 
-void SoftRenderer::RenderShadowMaskScanline(const GPU3D& gpu3d, RendererPolygon* rp, s32 y)
+void SoftRenderer::RenderShadowMaskScanline(const RenderRegs& gpu3d, RendererPolygon* rp, s32 y)
 {
     Polygon* polygon = rp->PolyData;
 
@@ -1020,7 +1052,7 @@ void SoftRenderer::RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s3
         // edges are always filled if antialiasing/edgemarking are enabled,
         // if the pixels are translucent and alpha blending is enabled, or if the polygon is wireframe
         // checkme: do swapped line polygons exist?
-        if ((gpu.GPU3D.RenderDispCnt & ((1<<4)|(1<<5))) || ((polyalpha < 31) && (gpu.GPU3D.RenderDispCnt & (1<<3))) || wireframe)
+        if ((Regs.RenderDispCnt & ((1<<4)|(1<<5))) || ((polyalpha < 31) && (Regs.RenderDispCnt & (1<<3))) || wireframe)
         {
             l_filledge = true;
             r_filledge = true;
@@ -1055,7 +1087,7 @@ void SoftRenderer::RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s3
         // * edges are filled if both sides are identical and fully overlapping
         // edges are always filled if antialiasing/edgemarking are enabled,
         // if the pixels are translucent and alpha blending is enabled, or if the polygon is wireframe
-        if ((gpu.GPU3D.RenderDispCnt & ((1<<4)|(1<<5))) || ((polyalpha < 31) && (gpu.GPU3D.RenderDispCnt & (1<<3))) || wireframe)
+        if ((Regs.RenderDispCnt & ((1<<4)|(1<<5))) || ((polyalpha < 31) && (Regs.RenderDispCnt & (1<<3))) || wireframe)
         {
             l_filledge = true;
             r_filledge = true;
@@ -1158,13 +1190,13 @@ void SoftRenderer::RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s3
         u8 alpha = color >> 24;
 
         // alpha test
-        if (alpha <= gpu.GPU3D.RenderAlphaRef) continue;
+        if (alpha <= Regs.RenderAlphaRef) continue;
 
         if (alpha == 31)
         {
             u32 attr = polyattr | edge;
 
-            if (gpu.GPU3D.RenderDispCnt & (1<<4))
+            if (Regs.RenderDispCnt & (1<<4))
             {
                 // anti-aliasing: all edges are rendered
 
@@ -1194,11 +1226,11 @@ void SoftRenderer::RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s3
         else
         {
             if (!(polygon->Attr & (1<<11))) z = -1;
-            PlotTranslucentPixel(gpu.GPU3D, pixeladdr, color, z, polyattr, polygon->IsShadow);
+            PlotTranslucentPixel(Regs, pixeladdr, color, z, polyattr, polygon->IsShadow);
 
             // blend with bottom pixel too, if needed
             if ((dstattr & 0xF) && (pixeladdr < BufferSize))
-                PlotTranslucentPixel(gpu.GPU3D, pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
+                PlotTranslucentPixel(Regs, pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
         }
     }
 
@@ -1254,13 +1286,13 @@ void SoftRenderer::RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s3
         u8 alpha = color >> 24;
 
         // alpha test
-        if (alpha <= gpu.GPU3D.RenderAlphaRef) continue;
+        if (alpha <= Regs.RenderAlphaRef) continue;
 
         if (alpha == 31)
         {
             u32 attr = polyattr | edge;
 
-            if ((gpu.GPU3D.RenderDispCnt & (1<<4)) && (attr & 0xF))
+            if ((Regs.RenderDispCnt & (1<<4)) && (attr & 0xF))
             {
                 // anti-aliasing: all edges are rendered
 
@@ -1283,11 +1315,11 @@ void SoftRenderer::RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s3
         else
         {
             if (!(polygon->Attr & (1<<11))) z = -1;
-            PlotTranslucentPixel(gpu.GPU3D, pixeladdr, color, z, polyattr, polygon->IsShadow);
+            PlotTranslucentPixel(Regs, pixeladdr, color, z, polyattr, polygon->IsShadow);
 
             // blend with bottom pixel too, if needed
             if ((dstattr & 0xF) && (pixeladdr < BufferSize))
-                PlotTranslucentPixel(gpu.GPU3D, pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
+                PlotTranslucentPixel(Regs, pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
         }
     }
 
@@ -1346,13 +1378,13 @@ void SoftRenderer::RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s3
         u8 alpha = color >> 24;
 
         // alpha test
-        if (alpha <= gpu.GPU3D.RenderAlphaRef) continue;
+        if (alpha <= Regs.RenderAlphaRef) continue;
 
         if (alpha == 31)
         {
             u32 attr = polyattr | edge;
 
-            if (gpu.GPU3D.RenderDispCnt & (1<<4))
+            if (Regs.RenderDispCnt & (1<<4))
             {
                 // anti-aliasing: all edges are rendered
 
@@ -1382,11 +1414,11 @@ void SoftRenderer::RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s3
         else
         {
             if (!(polygon->Attr & (1<<11))) z = -1;
-            PlotTranslucentPixel(gpu.GPU3D, pixeladdr, color, z, polyattr, polygon->IsShadow);
+            PlotTranslucentPixel(Regs, pixeladdr, color, z, polyattr, polygon->IsShadow);
 
             // blend with bottom pixel too, if needed
             if ((dstattr & 0xF) && (pixeladdr < BufferSize))
-                PlotTranslucentPixel(gpu.GPU3D, pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
+                PlotTranslucentPixel(Regs, pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
         }
     }
 
@@ -1404,14 +1436,14 @@ void SoftRenderer::RenderScanline(const GPU& gpu, s32 y, int npolys)
         if (y >= polygon->YTop && (y < polygon->YBottom || (y == polygon->YTop && polygon->YBottom == polygon->YTop)))
         {
             if (polygon->IsShadowMask)
-                RenderShadowMaskScanline(gpu.GPU3D, rp, y);
+                RenderShadowMaskScanline(Regs, rp, y);
             else
                 RenderPolygonScanline(gpu, rp, y);
         }
     }
 }
 
-u32 SoftRenderer::CalculateFogDensity(const GPU3D& gpu3d, u32 pixeladdr) const
+u32 SoftRenderer::CalculateFogDensity(const RenderRegs& gpu3d, u32 pixeladdr) const
 {
     u32 z = DepthBuffer[pixeladdr];
     u32 densityid, densityfrac;
@@ -1450,7 +1482,7 @@ u32 SoftRenderer::CalculateFogDensity(const GPU3D& gpu3d, u32 pixeladdr) const
     return density;
 }
 
-void SoftRenderer::ScanlineFinalPass(const GPU3D& gpu3d, s32 y)
+void SoftRenderer::ScanlineFinalPass(const RenderRegs& gpu3d, s32 y)
 {
     // to consider:
     // clearing all polygon fog flags if the master flag isn't set?
@@ -1622,8 +1654,8 @@ void SoftRenderer::ScanlineFinalPass(const GPU3D& gpu3d, s32 y)
 
 void SoftRenderer::ClearBuffers(const GPU& gpu)
 {
-    u32 clearz = ((gpu.GPU3D.RenderClearAttr2 & 0x7FFF) * 0x200) + 0x1FF;
-    u32 polyid = gpu.GPU3D.RenderClearAttr1 & 0x3F000000; // this sets the opaque polygonID
+    u32 clearz = ((Regs.RenderClearAttr2 & 0x7FFF) * 0x200) + 0x1FF;
+    u32 polyid = Regs.RenderClearAttr1 & 0x3F000000; // this sets the opaque polygonID
 
     // fill screen borders for edge marking
 
@@ -1653,10 +1685,10 @@ void SoftRenderer::ClearBuffers(const GPU& gpu)
 
     // clear the screen
 
-    if (gpu.GPU3D.RenderDispCnt & (1<<14))
+    if (Regs.RenderDispCnt & (1<<14))
     {
-        u8 xoff = (gpu.GPU3D.RenderClearAttr2 >> 16) & 0xFF;
-        u8 yoff = (gpu.GPU3D.RenderClearAttr2 >> 24) & 0xFF;
+        u8 xoff = (Regs.RenderClearAttr2 >> 16) & 0xFF;
+        u8 yoff = (Regs.RenderClearAttr2 >> 24) & 0xFF;
 
         for (int y = 0; y < ScanlineWidth*192; y+=ScanlineWidth)
         {
@@ -1688,13 +1720,13 @@ void SoftRenderer::ClearBuffers(const GPU& gpu)
     else
     {
         // TODO: confirm color conversion
-        u32 r = (gpu.GPU3D.RenderClearAttr1 << 1) & 0x3E; if (r) r++;
-        u32 g = (gpu.GPU3D.RenderClearAttr1 >> 4) & 0x3E; if (g) g++;
-        u32 b = (gpu.GPU3D.RenderClearAttr1 >> 9) & 0x3E; if (b) b++;
-        u32 a = (gpu.GPU3D.RenderClearAttr1 >> 16) & 0x1F;
+        u32 r = (Regs.RenderClearAttr1 << 1) & 0x3E; if (r) r++;
+        u32 g = (Regs.RenderClearAttr1 >> 4) & 0x3E; if (g) g++;
+        u32 b = (Regs.RenderClearAttr1 >> 9) & 0x3E; if (b) b++;
+        u32 a = (Regs.RenderClearAttr1 >> 16) & 0x1F;
         u32 color = r | (g << 8) | (b << 16) | (a << 24);
 
-        polyid |= (gpu.GPU3D.RenderClearAttr1 & 0x8000);
+        polyid |= (Regs.RenderClearAttr1 & 0x8000);
 
         for (int y = 0; y < ScanlineWidth*192; y+=ScanlineWidth)
         {
@@ -1723,26 +1755,76 @@ void SoftRenderer::RenderPolygons(const GPU& gpu, bool threaded, Polygon** polyg
     for (s32 y = 1; y < 192; y++)
     {
         RenderScanline(gpu, y, j);
-        ScanlineFinalPass(gpu.GPU3D, y-1);
+        ScanlineFinalPass(Regs, y-1);
 
         if (threaded)
             // Notify the main thread that we're done with a scanline.
             Platform::Semaphore_Post(Sema_ScanlineCount);
     }
 
-    ScanlineFinalPass(gpu.GPU3D, 191);
+    ScanlineFinalPass(Regs, 191);
 
     if (threaded)
         // If this renderer is threaded, notify the main thread that we're done with the frame.
         Platform::Semaphore_Post(Sema_ScanlineCount);
 }
 
+// ssrecomp: this frame's 3D lines are taken and thrown away (fast forward's hidden frame, as
+// GPU.cpp's skip2D decides it and sets rc_3d_line_unseen around the GetLine that drops them).
+static bool FrameSkips2D(const GPU& gpu)
+{
+    return rc_frame_hidden && !(gpu.GPU2D_A.CaptureCnt & (1u << 31)) && ((gpu.GPU2D_A.DispCnt >> 16) & 3) != 3;
+}
+
+// ssrecomp: whether this frame's VBlank is about to put a value into what the render thread draws
+// with that is not the one it has. GPU3D::VBlank copies these out of the live registers on every
+// frame, not only when the game flushed a list, and the thread reads the copies as it rasterises.
+// When they all match, the copy writes back what the thread already sees, in whichever order the
+// two threads reach it.
+static bool RenderRegistersChange(const GPU3D& d)
+{
+    return d.RenderDispCnt != d.DispCnt
+        || d.RenderAlphaRef != d.AlphaRef
+        || d.RenderClearAttr1 != d.ClearAttr1
+        || d.RenderClearAttr2 != d.ClearAttr2
+        || d.RenderFogColor != d.FogColor
+        || d.RenderFogOffset != d.FogOffset * 0x200
+        || memcmp(d.RenderEdgeTable, d.EdgeTable, sizeof(d.RenderEdgeTable)) != 0
+        || memcmp(d.RenderToonTable, d.ToonTable, sizeof(d.RenderToonTable)) != 0
+        || d.RenderFogDensityTable[0] != d.FogDensityTable[0]
+        || memcmp(d.RenderFogDensityTable + 1, d.FogDensityTable, sizeof(d.FogDensityTable)) != 0
+        || d.RenderFogDensityTable[33] != d.FogDensityTable[31];
+}
+
+// ssrecomp: whether a VBlank DMA is armed, which GPU::VCount144 starts between the call above and
+// GPU3D::VBlank, and which can therefore put a new value in one of those registers after
+// RenderRegistersChange has looked. The modes are the ones GPU::VCount144 checks.
+static bool VBlankDmaArmed(const GPU& gpu)
+{
+    return gpu.NDS.DMAsInMode(0, 0x01) || gpu.NDS.DMAsInMode(1, 0x11);
+}
+
 void SoftRenderer::VCount144(GPU& gpu)
 {
     if (RenderThreadRunning.load(std::memory_order_relaxed) && !gpu.GPU3D.AbortFrame)
     {
-        SsrWaitTimer t(SsrStats().Wait3DNs);
-        Platform::Semaphore_Wait(Sema_RenderDone);
+        // ssrecomp: the picture has to be done by now when this frame's 2D looks at its lines, and
+        // whenever this frame's VBlank is about to change what the render thread reads. The
+        // registers it rasterises with are its own copy (TakeRenderRegs), which a flush's write of
+        // the live ones cannot reach, and which only needs the wait when the values would differ
+        // from the thread's (RenderRegistersChange). The polygons and vertices are its own copy too
+        // when it draws one (ThreadCopy, HandListToThread), so a flush's bank swap cannot reach
+        // them. Otherwise the wait is left to RenderFrame, which takes the end of a picture before
+        // it starts the next one: a picture drawn at the start of fast forward's batch is then not
+        // waited for by the frames between it and the one that shows it, which run on while the
+        // render thread draws, on its own core.
+        if (RenderOutstanding && (!FrameSkips2D(gpu) || !ThreadCopy
+                || RenderRegistersChange(gpu.GPU3D) || VBlankDmaArmed(gpu)))
+        {
+            SsrWaitTimer t(SsrStats().Wait3DNs);
+            Platform::Semaphore_Wait(Sema_RenderDone);
+            RenderOutstanding = false;
+        }
     }
 }
 
@@ -1751,34 +1833,154 @@ void SoftRenderer::VCount144(GPU& gpu)
 static Polygon* ThreadPolygons[2048];
 static int ThreadNumPolygons = 0;
 
+// ssrecomp: which slot of the renderer's vertex copy a vertex of the list belongs to, or -1 for
+// one that is not in an array a list is built in. The two banks GPU3D::VertexRAM holds and the
+// in-between frame's list (GPU3D::InterpVertexRAM) are the only places a polygon's vertices point,
+// and none of them holds more than 6144 vertices.
+static int VertexSlot(const GPU3D& d, const Vertex* v)
+{
+    const uintptr_t p = (uintptr_t)v;
+    const uintptr_t banks = (uintptr_t)&d.VertexRAM[0];
+    if (p >= banks && p < banks + sizeof(d.VertexRAM))
+        return (int)((p - banks) / sizeof(Vertex));
+
+    const Vertex* interp = d.InterpVertexRAM.data();
+    if (interp)
+    {
+        const uintptr_t ip = (uintptr_t)interp;
+        if (p >= ip && p < ip + d.InterpVertexRAM.size() * sizeof(Vertex))
+            return 6144 * 2 + (int)((p - ip) / sizeof(Vertex));
+    }
+
+    return -1;
+}
+
+// ssrecomp: gives the render thread the list of the picture it is about to draw, and says whether
+// it is a copy of the game's memory. A picture started in fast forward (rc_frame_hidden or
+// rc_3d_render_skip: both false at 1x and in ffFull) outlives the flushes of the frames that run
+// while it is drawn: the bank GPU3D::VBlank then swaps is the one the game's next geometry goes
+// into, and two flushes on bring it back to the polygons and vertices being drawn. So the polygons
+// of the list and the vertices they point to are copied, each vertex once, and the thread reads
+// only those (with the registers TakeRenderRegs keeps): what the game writes while it draws
+// cannot reach the picture, and no flush has to wait for it.
+bool SoftRenderer::HandListToThread(const GPU3D& gpu3d)
+{
+    const u32 npolys = gpu3d.RenderNumPolygons;
+    ThreadNumPolygons = (int)npolys;
+
+    if ((rc_frame_hidden || rc_3d_render_skip) && npolys <= 2048)
+    {
+        memset(CopyVertexIndex, 0xFF, sizeof(CopyVertexIndex));
+        int nverts = 0;
+        u32 i;
+        for (i = 0; i < npolys; i++)
+        {
+            const Polygon* src = gpu3d.RenderPolygonRAM[i];
+            Polygon* dst = &CopyPolygons[i];
+            *dst = *src;
+            ThreadPolygons[i] = dst;
+
+            const u32 nv = dst->NumVertices < 10 ? dst->NumVertices : 10;
+            u32 v;
+            for (v = 0; v < nv; v++)
+            {
+                const Vertex* srcv = src->Vertices[v];
+                const int slot = VertexSlot(gpu3d, srcv);
+                if (slot >= 0 && CopyVertexIndex[slot] != 0xFFFF)
+                {
+                    dst->Vertices[v] = &CopyVertices[CopyVertexIndex[slot]];
+                    continue;
+                }
+                if (nverts >= NumCopyVertices) break;
+                CopyVertices[nverts] = *srcv;
+                if (slot >= 0) CopyVertexIndex[slot] = (u16)nverts;
+                dst->Vertices[v] = &CopyVertices[nverts++];
+            }
+            if (v < nv) break; // (no room left: the list cannot be copied, it is waited for)
+        }
+
+        if (i == npolys) return true;
+    }
+
+    // (Not copied: the list as the game left it, and a flush has to be waited for.)
+    memcpy(ThreadPolygons, &gpu3d.RenderPolygonRAM[0], npolys * sizeof(Polygon*));
+    return false;
+}
+
 void SoftRenderer::RenderFrame(GPU& gpu)
 {
+    // ssrecomp: a picture nobody will see (rc_3d_render_skip) is not drawn: the last one stays,
+    // as for a frame identical to the last. Not while the game captures the picture or shows
+    // main memory, which reads it. The next picture that is drawn is then drawn in full,
+    // identical to the skipped one or not.
+    static const SoftRenderer* skipped = nullptr; // (whose last picture was not drawn)
+    const bool skip = rc_3d_render_skip && !(gpu.GPU2D_A.CaptureCnt & (1u << 31)) && ((gpu.GPU2D_A.DispCnt >> 16) & 3) != 3;
+
+    if (RenderOutstanding)
+    {
+        // ssrecomp: the picture started before this frame is still being drawn (VCount144 left
+        // its wait to here, a hidden frame of fast forward).
+        if (!skip)
+        {
+            // (This frame's picture is drawn, in full, from the buffers the one before is drawn
+            // into: wait for it here, as VCount144 would have.)
+            SsrWaitTimer t(SsrStats().Wait3DNs);
+            Platform::Semaphore_Wait(Sema_RenderDone);
+        }
+        else if (!Platform::Semaphore_TryWait(Sema_RenderDone, 0))
+        {
+            // (Nothing to draw and nothing to change: it is left to finish while this frame runs
+            // on. VCount144 has seen that this frame's VBlank writes no new value into the
+            // registers the thread draws with, that no VBlank DMA is armed, and that whatever 3D
+            // it flushed lands in the bank the thread is not drawing from (ThreadCopy); and its
+            // texture memory is not brought up to date here.)
+            skipped = this;
+            return;
+        }
+        RenderOutstanding = false;
+    }
+
+    // ssrecomp: the registers and tables this picture is rasterised with, its own copy: the thread
+    // is idle here (its end was just taken, or it was never started), and the copy is what a VBlank
+    // during the draw cannot reach.
+    TakeRenderRegs(gpu.GPU3D);
+
     auto textureDirty = gpu.VRAMDirty_Texture.DeriveState(gpu.VRAMMap_Texture, gpu);
     auto texPalDirty = gpu.VRAMDirty_TexPal.DeriveState(gpu.VRAMMap_TexPal, gpu);
 
     bool textureChanged = gpu.MakeVRAMFlat_TextureCoherent(textureDirty);
     bool texPalChanged = gpu.MakeVRAMFlat_TexPalCoherent(texPalDirty);
+    {
+        // ssrecomp: the texture memory's versions, for the widescreen world's decoded textures
+        // on the graphics chip (GPU3D_WideGpu.h, WideGpuAtlas), as WideGpuDSRenderer keeps them.
+        static u64 version = 0;
+        if (textureChanged || texPalChanged || !version)
+        {
+            version++;
+            WideGpuNoteChanges(version, textureDirty.Data, texPalDirty.Data);
+        }
+        WideGpuTexVersion = version;
+    }
 
     FrameIdentical = !(textureChanged || texPalChanged) && gpu.GPU3D.RenderFrameIdentical;
-    {
-        // ssrecomp: a picture nobody will see (rc_3d_render_skip) is not drawn: the last one stays,
-        // as for a frame identical to the last. Not while the game captures the picture or shows
-        // main memory, which reads it. The next picture that is drawn is then drawn in full,
-        // identical to the skipped one or not.
-        static const SoftRenderer* skipped = nullptr; // (whose last picture was not drawn)
-        const bool skip = rc_3d_render_skip && !(gpu.GPU2D_A.CaptureCnt & (1u << 31)) && ((gpu.GPU2D_A.DispCnt >> 16) & 3) != 3;
-        if (skip) FrameIdentical = true;
-        else if (skipped == this) FrameIdentical = false;
-        if (skip) skipped = this;
-        else if (skipped == this) skipped = nullptr;
-    }
+    if (skip) FrameIdentical = true;
+    else if (skipped == this) FrameIdentical = false;
+    if (skip) skipped = this;
+    else if (skipped == this) skipped = nullptr;
 
     if (RenderThreadRunning.load(std::memory_order_relaxed))
     {
-        ThreadNumPolygons = (int)gpu.GPU3D.RenderNumPolygons;
-        memcpy(ThreadPolygons, &gpu.GPU3D.RenderPolygonRAM[0], ThreadNumPolygons * sizeof(Polygon*));
+        // Reused pictures have no work for the rasterizer. In fast forward this is
+        // most hidden frames: avoid copying their polygon lists and waking a thread
+        // only to post 192 scanline permits. The preceding render was joined above.
+        if (FrameIdentical) return;
+        ThreadCopy = HandListToThread(gpu.GPU3D);
+        // ssrecomp: the lines of the frame before are all taken or none are looked at (a hidden
+        // frame of fast forward); what is left of its count is not this frame's.
+        Platform::Semaphore_Reset(Sema_ScanlineCount);
         // "Render thread, you're up! Get moving."
         Platform::Semaphore_Post(Sema_RenderStart);
+        RenderOutstanding = true;
     }
     else if (!FrameIdentical)
     {
@@ -1831,7 +2033,11 @@ u32* SoftRenderer::GetLine(int line)
 {
     if (RenderThreadRunning.load(std::memory_order_relaxed))
     {
-        if (line < 192)
+        // ssrecomp: a line nobody looks at (rc_3d_line_unseen: a hidden frame of fast forward takes
+        // the lines to keep the render thread's frames counted, and throws them away) is not waited
+        // for. The picture it belongs to is drawn while the frame runs on (RenderFrame), and what is
+        // left of its count is thrown away with the next frame's start (Sema_ScanlineCount).
+        if (line < 192 && !rc_3d_line_unseen && RenderOutstanding)
         {
             // We need a scanline, so let's wait for the render thread to finish it.
             // (both threads process scanlines from top-to-bottom,

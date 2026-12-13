@@ -499,6 +499,14 @@ public:
         OAMDirty |= 1 << (addr / 1024);
     }
 
+    bool TakeOAMDirty(u32 unit) noexcept
+    {
+        const u32 mask = 1u << unit;
+        const bool dirty = (OAMDirty & mask) != 0;
+        OAMDirty &= ~mask;
+        return dirty;
+    }
+
     template <typename T>
     inline T ReadVRAMFlat_Texture(u32 addr) const
     {

@@ -5,7 +5,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <ctime>
 #include <deque>
 #include <mutex>
@@ -40,6 +42,24 @@ std::string g_hash;              // the game's fingerprint (empty: none, or not 
 std::atomic<bool> g_loaded{false};  // the game's set is loaded (and followed when not paused)
 std::atomic<bool> g_cheats{false};
 std::atomic<bool> g_loggingIn{false}, g_loading{false};
+// (#272: a login or a game's list that failed on the connection, often a network not up yet as the
+// game starts, is tried again a few times on its own, 15 s, 30 s, 60 s... apart, instead of leaving
+// achievements off for the whole session.)
+bool g_retryLogin = false, g_retryLoad = false;
+int g_loginTries = 0, g_loadTries = 0;
+std::chrono::steady_clock::time_point g_retryAt{};
+std::atomic<int> g_testFail{-1}; // (tests: SSR_TEST_RA_FAIL=n fails the first n requests, retries 1 s apart)
+bool ScheduleRetry(bool& flag, int& tries, const char* what)
+{
+    if (tries >= 5) return false;
+    const int base = g_testFail.load() >= 0 ? 1 : 15;
+    const int wait = base << tries;
+    tries++;
+    flag = true;
+    g_retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(wait);
+    fprintf(stderr, "[achievements] %s failed: trying again in %d s (%d of 5)\n", what, wait, tries);
+    return true;
+}
 std::string g_gameLine;          // what GameLine says (main thread)
 std::string g_loginError;
 bool g_loginClock = false; // the login failed on the server's certificate or the clock
@@ -120,7 +140,17 @@ void Worker()
         }
         Response a{0, {}, r.callback, r.data};
         std::string error;
-        if (!HttpPost(r.url, r.post, r.contentType, g_userAgent, a.status, a.body, error))
+        bool sent = false;
+        // (Whatever goes wrong in a request stays in it: the thread carries on with the next one.)
+        try
+        {
+            int fail = g_testFail.load();
+            if (fail > 0) { g_testFail.store(fail - 1); error = "test: no connection"; }
+            else sent = HttpPost(r.url, r.post, r.contentType, g_userAgent, a.status, a.body, error);
+        }
+        catch (const std::exception& ex) { error = ex.what(); }
+        catch (...) { error = "unexpected error"; }
+        if (!sent)
         {
             // (A connection that failed: rc_client tries an unlock again later.)
             a.status = RC_API_SERVER_RESPONSE_RETRYABLE_CLIENT_ERROR;
@@ -245,6 +275,7 @@ void RC_CCONV GameLoaded(int result, const char* error, rc_client_t*, void*)
     if (result == RC_OK)
     {
         g_loaded = true;
+        g_loadTries = 0;
         const rc_client_game_t* game = rc_client_get_game_info(g_client);
         rc_client_user_game_summary_t s;
         rc_client_get_user_game_summary(g_client, &s);
@@ -271,7 +302,8 @@ void RC_CCONV GameLoaded(int result, const char* error, rc_client_t*, void*)
     }
     g_gameLine = "COULD NOT LOAD";
     g_detail = Shown(error, 30);
-    Say("RETROACHIEVEMENTS: COULD NOT LOAD: " + g_detail);
+    if (g_loadTries == 0) Say("RETROACHIEVEMENTS: COULD NOT LOAD: " + g_detail); // (once, not on every retry)
+    ScheduleRetry(g_retryLoad, g_loadTries, "loading the game's achievements");
 }
 
 void LoadGame()
@@ -304,6 +336,7 @@ void RC_CCONV LoggedIn(int result, const char* error, rc_client_t*, void*)
             g_account->user = u->username ? u->username : g_account->user;
             g_account->token = u->token ? u->token : "";
             g_loginError.clear();
+            g_loginTries = 0;
             if (g_save) g_save();
             Say("RETROACHIEVEMENTS: LOGGED IN AS " + Shown(u->display_name ? u->display_name : u->username, 30));
         }
@@ -326,7 +359,8 @@ void RC_CCONV LoggedIn(int result, const char* error, rc_client_t*, void*)
         g_account->token.clear();
         if (g_save) g_save();
     }
-    Say("RETROACHIEVEMENTS: LOGIN FAILED: " + g_loginError);
+    if (credentials || g_loginTries == 0) Say("RETROACHIEVEMENTS: LOGIN FAILED: " + g_loginError); // (once, not on every retry)
+    if (!credentials) ScheduleRetry(g_retryLogin, g_loginTries, "the login");
 }
 
 void LoginWithToken()
@@ -358,6 +392,9 @@ void Start(Account* account, const std::string& product, std::function<void()> s
     rc_client_get_user_agent_clause(g_client, clause, sizeof clause);
     g_userAgent = product + " (" + SystemName() + ") " + clause;
     g_quit = false;
+    g_retryLogin = g_retryLoad = false;
+    g_loginTries = g_loadTries = 0;
+    if (const char* f = getenv("SSR_TEST_RA_FAIL")) g_testFail.store(atoi(f));
     g_worker = std::thread(Worker);
     LoginWithToken();
 }
@@ -500,6 +537,11 @@ void Pump(bool paused)
         a.body_length = r.body.size();
         a.http_status_code = r.status;
         r.callback(&a, r.data);
+    }
+    if ((g_retryLogin || g_retryLoad) && std::chrono::steady_clock::now() >= g_retryAt)
+    {
+        if (g_retryLogin) { g_retryLogin = false; fprintf(stderr, "[achievements] trying the login again\n"); LoginWithToken(); }
+        else { g_retryLoad = false; fprintf(stderr, "[achievements] loading the game's achievements again\n"); LoadGame(); }
     }
     // (Without frames, rc_client's timed work: pings for rich presence, unlocks sent again.)
     if ((paused || g_cheats) && g_account && g_account->on && rc_client_get_user_info(g_client)) rc_client_idle(g_client);

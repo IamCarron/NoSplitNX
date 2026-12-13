@@ -430,8 +430,8 @@ public:
         // clear): the pixels beside the screen are asked for one after the other along a row,
         // so a tile's map entry and its row of pixels are read once instead of for each pixel.
         struct TileMemo { u32 mapAddr = ~0u; int sy = -1; u8 idx[8]; } tileMemo[4];
-        auto layerPixel = [&](int x, int y, int& prio, bool& obj) -> uint32_t {
-            uint32_t sprite = Back[outIndex(x, y)];
+        auto layerPixel = [&](int x, int y, int& prio, bool& obj, bool ignoreSprite = false) -> uint32_t {
+            uint32_t sprite = ignoreSprite ? 0 : Back[outIndex(x, y)];
             const int spritePrio = BackPrio[outIndex(x, y)];
             if ((x < 0 || x >= 256) && spritePrio > EdgePrio[y * 2 + (x >= 256)]) sprite = 0;
             obj = false;
@@ -530,10 +530,24 @@ public:
         const bool use3D = world && world->pixels && !world->placed && world->w > 0 && (dispcnt & 0x100) && (dispcnt & 8) && (shown & 1);
         const int prio3D = C.bgcnt[0] & 3;
         const float viewLeft = 128 - viewWidth / 2;
-        auto bgPixel = [&](int x, int y) -> uint32_t {
+        auto bgPixel = [&](int x, int y, uint32_t* plain = nullptr) -> uint32_t {
             int prio;
             bool obj;
             const uint32_t c = layerPixel(x, y, prio, obj);
+            // The same layer lookup also gives the background without sprites
+            // unless a sprite actually won the priority test. Keep it before
+            // adding 3D, so moving a foreground piece does not decode the
+            // background tile twice for every pixel in the wings.
+            if (plain)
+            {
+                if (obj)
+                {
+                    int plainPrio;
+                    bool plainObj;
+                    *plain = layerPixel(x, y, plainPrio, plainObj, true);
+                }
+                else *plain = c;
+            }
             if (!use3D || prio < prio3D || (obj && prio == prio3D)) return c;
             // Nor what the 3D picture has there (in the opening, white pieces the game keeps
             // just off the screen).
@@ -660,14 +674,9 @@ public:
         Plain.resize((size_t)w * 192);
         auto plainPixel = [&](int x, int y) {
             // The background layers without the sprites.
-            const size_t i = outIndex(x, y);
-            const uint32_t keep = Back[i];
-            Back[i] = 0;
             int prio;
             bool obj;
-            const uint32_t c = layerPixel(x, y, prio, obj);
-            Back[i] = keep;
-            return c;
+            return layerPixel(x, y, prio, obj, true);
         };
         // The backgrounds reaching the screen's sides that are not continued beyond them (the
         // message box): never something in front, which a move's effect touching them would
@@ -707,7 +716,7 @@ public:
                     const int i = y * 256 + sx;
                     if (Label[i] && shift[Label[i]])
                     {
-                        row[x] = bgPixel(sx, y);
+                        row[x] = bgPixel(sx, y, enemyShift > 0 ? &plain[x] : nullptr);
                         computed = true;
                     }
                     else
@@ -722,14 +731,11 @@ public:
                     row[x] = edge[sx >= 256];
                 else
                 {
-                    row[x] = bgPixel(sx, y);
+                    row[x] = bgPixel(sx, y, enemyShift > 0 ? &plain[x] : nullptr);
                     computed = true;
                 }
                 if (computed && enemyShift > 0)
-                {
-                    plain[x] = plainPixel(sx, y);
                     fg[x] = plain[x] != row[x];
-                }
                 else if (fg[x] && enemyShift > 0)
                     plain[x] = plainPixel(sx, y);
             }

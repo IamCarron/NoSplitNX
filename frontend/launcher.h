@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <climits>
 #include <filesystem>
+#include "config_lines.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +24,7 @@
 #include <sys/stat.h>
 
 #include <chrono>
+#include <functional>
 #include "ui.h"
 #include "switch_platform.h"
 #include "launcher_font.h"
@@ -626,48 +628,157 @@ inline Theme ThemeNamed(const std::string& colour)
     return t;
 }
 
+// Isolates duplicate clean DS ROMs sharing one game code and save so neither overwrites the other (df243ca6).
+inline void SplitSharedSaves(std::vector<Game>& games, const std::function<std::string(const Game&, const std::string&)>& savePath)
+{
+    for (size_t i = 0; i < games.size(); i++)
+    {
+        Game& g = games[i];
+        if (g.platform != DS || !g.known || g.hack || g.identity.build) continue;
+        // See if an earlier non-hack DS game in the same folder already owns this saveName.
+        bool duplicate = false;
+        for (size_t j = 0; j < i; j++)
+        {
+            const Game& o = games[j];
+            if (o.platform == DS && o.known && !o.hack && !o.identity.build &&
+                o.code == g.code && o.folder == g.folder && o.saveName == g.saveName)
+            {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) continue;
+        const std::string romBase = g.rom.substr(g.rom.find_last_of("/\\") + 1);
+        const size_t dot = romBase.find_last_of('.');
+        const std::string stem = dot != std::string::npos ? romBase.substr(0, dot) : romBase;
+        const std::string oldSaveName = g.saveName;
+        g.hack = true;
+        g.name = stem;
+        for (char& c : g.name) c = (char)toupper((unsigned char)c);
+        g.saveName = stem + ".sav";
+        const std::string own = savePath(g, g.saveName);
+        const std::string base = savePath(g, oldSaveName);
+        struct stat st;
+        if (stat(own.c_str(), &st) != 0 && stat(base.c_str(), &st) == 0)
+        {
+            FILE* in = fopen(base.c_str(), "rb");
+            FILE* out = in ? fopen(own.c_str(), "wb") : nullptr;
+            bool ok = in && out;
+            if (ok)
+            {
+                char buf[65536];
+                size_t n;
+                while ((n = fread(buf, 1, sizeof buf, in)) > 0)
+                    if (fwrite(buf, 1, n, out) != n) { ok = false; break; }
+            }
+            if (in) fclose(in);
+            if (out) fclose(out);
+            if (!ok) remove(own.c_str());
+            else fprintf(stderr, "[launcher] %s: shared %s with another ROM; copied to %s\n", g.rom.c_str(), base.c_str(), own.c_str());
+        }
+        g.hasSave = stat(own.c_str(), &st) == 0;
+        fprintf(stderr, "[launcher] %s: another ROM of %s is in the list; this one plays as a hack\n", g.rom.c_str(), g.code.c_str());
+    }
+}
+
 // A setting's value in a settings file ("" when it has none).
 inline std::string ConfigValue(const std::string& cfg, const char* key)
 {
     std::string out;
-    if (FILE* f = fopen(cfg.c_str(), "r"))
+    const size_t n = strlen(key);
+    const bool read = ConfigLines::ForEach(cfg, [&](const std::string& line) {
+        if (line.size() > n && !line.compare(0, n, key) && line[n] == '=') out = line.substr(n + 1);
+    });
+    return read ? out : std::string();
+}
+
+// Replaces `key=value` in a settings file while keeping every other line (empty value removes the key).
+inline bool SetConfigLine(const std::string& cfg, const std::string& key, const std::string& value)
+{
+    std::vector<std::string> lines;
+    if (!ConfigLines::Read(cfg, lines)) return false;
+    bool found = false;
+    std::vector<std::string> out;
+    out.reserve(lines.size() + 1);
+    for (const std::string& l : lines)
     {
-        char buf[512];
-        const size_t n = strlen(key);
-        while (fgets(buf, sizeof buf, f))
-            if (!strncmp(buf, key, n) && buf[n] == '=')
-            {
-                out = buf + n + 1;
-                while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
-            }
-        fclose(f);
+        if (l.size() > key.size() && !l.compare(0, key.size(), key) && l[key.size()] == '=')
+        {
+            if (!value.empty() && !found) { out.push_back(key + "=" + value); found = true; }
+        }
+        else out.push_back(l);
     }
-    return out;
+    if (!found && !value.empty()) out.push_back(key + "=" + value);
+    const auto path = std::filesystem::u8path(cfg);
+    if (!path.parent_path().empty())
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(path.parent_path(), ec);
+    }
+    const std::string tmp = cfg + ".tmp";
+    FILE* f = fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    bool ok = true;
+    for (const std::string& l : out)
+        if (fprintf(f, "%s\n", l.c_str()) < 0) { ok = false; break; }
+    ok = fclose(f) == 0 && ok;
+    if (!ok) { std::error_code ec; std::filesystem::remove(std::filesystem::u8path(tmp), ec); return false; }
+    std::error_code ec;
+    std::filesystem::rename(std::filesystem::u8path(tmp), path, ec);
+    if (ec)
+    {
+        std::filesystem::remove(path, ec);
+        ec.clear();
+        std::filesystem::rename(std::filesystem::u8path(tmp), path, ec);
+    }
+    return !ec;
 }
 
 // Sets or replaces `key=val` inside a settings file while keeping every other line.
 inline void SetConfigValue(const std::string& cfg, const char* key, const std::string& val)
 {
     if (cfg.empty() || !key || !key[0]) return;
+    SetConfigLine(cfg, key, val);
+}
+
+// Writes multiple key=value pairs in a settings file while preserving all other lines.
+inline void SetConfigValues(const std::string& cfg, const std::vector<std::pair<std::string, std::string>>& values)
+{
     std::vector<std::string> lines;
-    const size_t klen = strlen(key);
-    if (FILE* f = fopen(cfg.c_str(), "r"))
+    const bool read = ConfigLines::ForEach(cfg, [&](const std::string& line) {
+        bool set = false;
+        for (const auto& kv : values)
+            set |= line.size() > kv.first.size() && !line.compare(0, kv.first.size(), kv.first) && line[kv.first.size()] == '=';
+        if (!set && !line.empty()) lines.push_back(line);
+    });
+    if (!read)
     {
-        char buf[1024];
-        while (fgets(buf, sizeof buf, f))
-        {
-            std::string l = buf;
-            while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
-            if (!(l.size() > klen && !l.compare(0, klen, key) && l[klen] == '=') && !l.empty())
-                lines.push_back(l);
-        }
-        fclose(f);
+        fprintf(stderr, "[launcher] settings could not be read: %s\n", cfg.c_str());
+        return;
     }
-    lines.push_back(std::string(key) + "=" + val);
-    if (FILE* f = fopen(cfg.c_str(), "w"))
+    for (const auto& kv : values)
+        if (!kv.second.empty()) lines.push_back(kv.first + "=" + kv.second);
+    const auto path = std::filesystem::u8path(cfg);
+    if (!path.parent_path().empty())
     {
-        for (const std::string& l : lines) fprintf(f, "%s\n", l.c_str());
-        fclose(f);
+        std::error_code ec;
+        std::filesystem::create_directories(path.parent_path(), ec);
+    }
+    const std::string tmp = cfg + ".tmp";
+    FILE* f = fopen(tmp.c_str(), "wb");
+    if (!f) return;
+    bool ok = true;
+    for (const std::string& l : lines)
+        if (fprintf(f, "%s\n", l.c_str()) < 0) { ok = false; break; }
+    ok = fclose(f) == 0 && ok;
+    if (!ok) { std::error_code ec; std::filesystem::remove(std::filesystem::u8path(tmp), ec); return; }
+    std::error_code ec;
+    std::filesystem::rename(std::filesystem::u8path(tmp), path, ec);
+    if (ec)
+    {
+        std::filesystem::remove(path, ec);
+        ec.clear();
+        std::filesystem::rename(std::filesystem::u8path(tmp), path, ec);
     }
 }
 

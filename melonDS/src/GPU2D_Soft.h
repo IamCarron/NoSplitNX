@@ -72,13 +72,28 @@ private:
 
     alignas(8) u8 WindowMask[256];
 
-    alignas(8) u32 OBJLine[2][256];
-    alignas(8) u8 OBJWindow[2][256];
+    struct SpriteCache
+    {
+        bool valid, empty;
+        u32 epoch, count;
+        u8 regs[160];
+        alignas(8) u32 obj[256];
+        alignas(8) u8 window[256];
+    };
+    SpriteCache SpriteLines[2][192] {};
+    u32 SpriteEpoch[2] = { 1, 1 };
+    u8 OAMSeen[2][0x400] {};
+    alignas(8) u32 ZeroObjLine[256] {};
+    alignas(8) u8 ZeroObjWindow[256] {};
+    alignas(8) u32 OBJLineScratch[2][256] {};
+    alignas(8) u8 OBJWindowScratch[2][256] {};
+    u32* OBJLine[2] = { ZeroObjLine, ZeroObjLine };
+    u8* OBJWindow[2] = { ZeroObjWindow, ZeroObjWindow };
     // ssrecomp: tracks whether OBJLine/OBJWindow are already known all-zero for each 2D engine
     // so zero-sprite scanlines avoid repeated clears, memcmps, and SpriteCache/LineCache copies.
-    bool LineObjEmpty[2] = { false, false };
+    bool LineObjEmpty[2] = { true, true };
 
-    u32 NumSprites[2];
+    u32 NumSprites[2] {};
 
     u8* CurBGXMosaicTable;
     array2d<u8, 16, 256> MosaicTable = []() constexpr
