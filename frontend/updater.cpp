@@ -934,8 +934,9 @@ static void MoveAcross(const fs::path& from, const fs::path& to, std::error_code
 
 bool SwapIn(const std::string& dir, const std::string& fresh, const std::string& backup, std::string& error)
 {
-    static const char* const keep[] = { "roms", "saves", "update", "settings.cfg", "game.log", "game-previous.log",
-                                        "last-game.txt", "icons" };
+    static const char* const keep[] = { "roms", "saves", "states", "backups", "cheats", "icons",
+                                        "config", "logs", "update", "settings.cfg", "game.log",
+                                        "game-previous.log", "last-game.txt" };
     std::error_code ec;
     const fs::path d = fs::u8path(dir), f = fs::u8path(fresh), b = fs::u8path(backup);
     fs::remove_all(b, ec);

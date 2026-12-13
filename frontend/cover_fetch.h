@@ -116,15 +116,26 @@ inline std::string ReadSgdbKey(const std::string& dir, const std::string& cfgPat
 {
     std::string key = Trim(Launcher::ConfigValue(cfgPath, "sgdb_api_key"));
     if (!key.empty()) return key;
-    for (const char* name : { "sgdb_api_key.txt", "sgdb.key" })
+    std::vector<std::string> dirs = { dir + "/config" };
+    const size_t slash = cfgPath.find_last_of("/\\");
+    if (slash != std::string::npos)
     {
-        if (FILE* f = fopen((dir + "/" + name).c_str(), "rb"))
+        const std::string cfgDir = cfgPath.substr(0, slash);
+        if (!cfgDir.empty() && cfgDir != dirs[0]) dirs.push_back(cfgDir);
+    }
+    if (!dir.empty() && dir != dirs[0]) dirs.push_back(dir);
+    for (const std::string& base : dirs)
+    {
+        for (const char* name : { "sgdb_api_key.txt", "sgdb.key" })
         {
-            char buf[512] = {};
-            const size_t n = fread(buf, 1, sizeof buf - 1, f);
-            fclose(f);
-            key = Trim(std::string(buf, n));
-            if (!key.empty()) return key;
+            if (FILE* f = fopen((base + "/" + name).c_str(), "rb"))
+            {
+                char buf[512] = {};
+                const size_t n = fread(buf, 1, sizeof buf - 1, f);
+                fclose(f);
+                key = Trim(std::string(buf, n));
+                if (!key.empty()) return key;
+            }
         }
     }
     return "";

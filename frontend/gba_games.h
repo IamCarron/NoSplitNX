@@ -41,9 +41,9 @@ inline std::string CodeOf(const std::string& key)
 // Adds the GBA games in roms (saves in saves) to games; their pictures read once (artCache, by
 // the ROM's path).
 inline void Add(const std::string& roms, const std::string& saves, std::vector<Launcher::Game>& games,
-                std::map<std::string, std::vector<uint32_t>>& artCache)
+                std::map<std::string, std::vector<uint32_t>>& artCache, const std::string& cacheDir = "")
 {
-    for (const GbaWide::ListGame& l : GbaWide::Find(roms, saves))
+    for (const GbaWide::ListGame& l : GbaWide::Find(roms, saves, cacheDir))
     {
         Launcher::Game g;
         g.platform = l.isGb ? Launcher::GB : Launcher::GBA;
@@ -69,12 +69,12 @@ inline void Add(const std::string& roms, const std::string& saves, std::vector<L
 }
 
 // The GBA / GB / GBC games in a roms folder (saves in saves), and in GBA / GB / GBC subfolders
-// inside it (any case): those with their saves in their saves folder.
+// inside it (any case): all saves go into the main saves folder so roms/ holds ROMs only.
 inline void AddWithGbaFolder(const std::string& roms, const std::string& saves, std::vector<Launcher::Game>& games,
-                             std::map<std::string, std::vector<uint32_t>>& artCache)
+                             std::map<std::string, std::vector<uint32_t>>& artCache, const std::string& cacheDir = "")
 {
     const size_t before = games.size();
-    Add(roms, saves, games, artCache);
+    Add(roms, saves, games, artCache, cacheDir);
     const size_t mine = games.size();
     std::vector<std::pair<std::string, std::string>> subs;
     if (DIR* d = opendir(roms.c_str()))
@@ -92,8 +92,7 @@ inline void AddWithGbaFolder(const std::string& roms, const std::string& saves, 
     for (const auto& sub : subs)
     {
         const size_t from = games.size();
-        const std::string subSaves = sub.second == "gba" ? (sub.first + "/saves") : saves;
-        Add(sub.first, subSaves, games, artCache);
+        Add(sub.first, saves, games, artCache, cacheDir);
         const std::string label = sub.second == "gb" ? "IN GB FOLDER" : sub.second == "gbc" ? "IN GBC FOLDER" : "IN GBA FOLDER";
         for (size_t i = from; i < games.size(); i++)
             for (size_t j = before; j < mine; j++)

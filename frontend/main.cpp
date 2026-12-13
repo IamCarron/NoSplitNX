@@ -21,6 +21,7 @@
 #include "achievements.h"
 #include "exclusives.h"
 #include "save_backups.h"
+#include "switch_layout.h"
 #ifndef SSR_RA_VERSION
 #define SSR_RA_VERSION "0.0.0" // (CMakeLists.txt sets it from CHANGELOG.md)
 #endif
@@ -465,13 +466,13 @@ static bool FlushSave(const std::string& path)
 // Copies of the save in a backups folder beside it (backups/soulsilver-20261101-164500.sav), the
 // last few that differ, so that a save that went back (#33) can be put back by hand. The one
 // .prelaunch.bak is replaced at every start, by then already with the save that went back.
-static void BackupSave(const std::string& path)
+static void BackupSave(const std::string& path, const std::string& backupDir = "")
 {
     namespace fs = std::filesystem;
     const std::vector<uint8_t> data = ReadFile(path);
     if (data.empty()) return;
     const fs::path p(path);
-    const fs::path dir = (p.has_parent_path() ? p.parent_path() : fs::path(".")) / "backups";
+    const fs::path dir = fs::u8path(SwitchLayout::BackupDirFor(path, backupDir));
     const std::string stem = p.stem().string();
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -548,6 +549,9 @@ struct Options
     std::set<uint32_t> traceFuncsAt;     // frames at which to list the functions that just ran
     std::string symbols = "gen/symbols.txt";
     std::string config;          // settings file
+    std::string stateDir;        // optional save states directory (default: beside save)
+    std::string backupDir;       // optional save backups directory (default: <save dir>/backups)
+    std::string dataDir;         // optional data directory for firmware.bin and Companion settings
     std::string stateLoad;       // snapshot to resume from
     std::string stateSave;       // snapshot to write
     uint32_t stateSaveAt = 0;    // frame at which to write it
@@ -575,6 +579,9 @@ static void Usage()
         "  --no-save            never write the save file\n"
         "  --layout <name>      merged | hybrid | side | vertical | top | bottom (default merged)\n"
         "  --config <file>      settings file (default: ssrecomp.cfg beside the save)\n"
+        "  --state-dir <dir>    save state directory (default: beside the save)\n"
+        "  --backup-dir <dir>   save backup directory (default: backups beside the save)\n"
+        "  --data-dir <dir>     data directory for firmware.bin and Companion settings\n"
         "  --scale <n>          window scale (default 3)\n"
         "  --fullscreen         start in fullscreen (F11 toggles)\n"
         "  --headless           no window or audio; run as fast as possible\n"
@@ -635,6 +642,9 @@ static bool ParseArgs(int argc, char** argv, Options& o)
         else if (a == "--no-save") o.noSave = true;
         else if (a == "--layout") { o.layout = next(); o.layoutGiven = true; }
         else if (a == "--config") o.config = next();
+        else if (a == "--state-dir") o.stateDir = next();
+        else if (a == "--backup-dir") o.backupDir = next();
+        else if (a == "--data-dir") o.dataDir = next();
         else if (a == "--audio-stats") o.audioStats = true;
         else if (a == "--shot-layers") o.shotLayers = true;
         else if (a == "--count-changes") o.countChanges = true;
@@ -1858,8 +1868,13 @@ int main(int argc, char** argv)
     if (const char* e = getenv("SSR_FIRMWARE")) Host::FirmwarePath = e;
     else if (!opt.noSave && !opt.headless)
     {
-        const size_t fwSlash = opt.save.find_last_of("/\\");
-        Host::FirmwarePath = (fwSlash == std::string::npos ? std::string(".") : opt.save.substr(0, fwSlash)) + "/firmware.bin";
+        if (!opt.dataDir.empty())
+            Host::FirmwarePath = SwitchLayout::TrimTrailingSlashes(opt.dataDir) + "/firmware.bin";
+        else
+        {
+            const size_t fwSlash = opt.save.find_last_of("/\\");
+            Host::FirmwarePath = (fwSlash == std::string::npos ? std::string(".") : opt.save.substr(0, fwSlash)) + "/firmware.bin";
+        }
     }
     auto nds = MakeConsole(rom, sav, opt.headless);
     if (!nds) return 1;
@@ -2020,13 +2035,18 @@ int main(int argc, char** argv)
     const size_t slash = opt.save.find_last_of("/\\");
     std::string dir = slash == std::string::npos ? "." : opt.save.substr(0, slash);
     if (opt.config.empty()) opt.config = dir + "/ssrecomp.cfg";
-    const std::string quickState = opt.save + ".state";
+    if (!opt.stateDir.empty())
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::u8path(opt.stateDir), ec);
+    }
+    const std::string quickState = SwitchLayout::DsQuickStatePath(opt.save, opt.stateDir);
     const std::string autoStatePath = AutoState::Path(quickState, autoRomCrc, autoRomBytes);
     const bool autoStateAllowed = !opt.headless && !opt.lockstep && !opt.noSave;
     bool autoStateBlocked = false;
     std::string autoStateNote;
     AutoState::Timer autoStateTimer;
-    if (!opt.noSave) BackupSave(opt.save);
+    if (!opt.noSave) BackupSave(opt.save, opt.backupDir);
 
     Settings cfg;
 #ifdef __SWITCH__
@@ -5676,7 +5696,8 @@ int main(int argc, char** argv)
     if (!opt.headless && !opt.lockstep && nds && nds->GetNDSCart())
     {
         const auto* cart = nds->GetNDSCart();
-        const std::string dataDir = std::filesystem::path(opt.config).parent_path().string();
+        const std::string dataDir = !opt.dataDir.empty() ? SwitchLayout::TrimTrailingSlashes(opt.dataDir)
+                                                         : std::filesystem::path(opt.config).parent_path().string();
         if (dsCompanion.Load(cart->GetROM(), cart->GetROMLength(), dataDir, UiLang::Codes[UiLang::lang]))
         {
             dsCompanion.SetHud(cfg.pdHud);
@@ -7221,7 +7242,7 @@ int main(int argc, char** argv)
                 {cheats.Toggle((size_t)cheatDetail);cheats.Apply(nds->AREngine);Achievements::SetCheats(cheats.On()>0 || exclusives.on);}
                 break;
             case M_BACKUPS:
-                saveBackups=SaveBackups::List(opt.save);restoreChoice=-1;goPage(PAGE_BACKUPS,-1);hit=-1;break;
+                saveBackups=SaveBackups::List(opt.save, opt.backupDir);restoreChoice=-1;goPage(PAGE_BACKUPS,-1);hit=-1;break;
             case M_RESTORE_CONFIRM:
                 if(!opt.noSave && restoreChoice>=0 && restoreChoice<(int)saveBackups.size())
                 {
@@ -7229,7 +7250,7 @@ int main(int argc, char** argv)
                     if(!FlushSave(opt.save))say("CURRENT SAVE COULD NOT BE KEPT - RESTORE CANCELLED");
                     else
                     {
-                        if(SaveBackups::Restore(opt.save,saveBackups[restoreChoice].path,nds->GetNDSSaveLength(),restored,error))
+                        if(SaveBackups::Restore(opt.save,saveBackups[restoreChoice].path,nds->GetNDSSaveLength(),restored,error,opt.backupDir))
                         {
                             nds->SetNDSSave(restored.data(),(u32)restored.size());
                             Host::SaveData=restored;Host::SaveIsDirty=false;
@@ -9998,7 +10019,7 @@ int main(int argc, char** argv)
         if (autoStateTimer.Due(SDL_GetTicks(), autoStateAllowed && cfg.autoState && !autoStateBlocked, paused)) saveAutomatic();
         if (!opt.noSave && frame % 120 == 0 && !FlushSave(opt.save))
             say("SAVE FAILED - CHECK DISK SPACE AND SAVE FOLDER");
-        if (!opt.noSave && frame && frame % (60 * 60 * 30) == 0) BackupSave(opt.save); // (about every half hour)
+        if (!opt.noSave && frame && frame % (60 * 60 * 30) == 0) BackupSave(opt.save, opt.backupDir); // (about every half hour)
         if (opt.frames && scriptClock >= opt.frames) running = false;
         if (opt.stopAt && frame >= opt.stopAt)
         {

@@ -47,7 +47,7 @@ void pd_menu_draw(struct pd_menu* m, struct pd_canvas* c) {
     if (m->count == 0) {
         pd_text(c, x + 6, y, pd_tr("No games found."), PD_LABEL, PD_LABEL_SHADOW);
         pd_text(c, x + 6, y + ROW_H, pd_tr("Put .gba files in"), PD_MUTED, PD_MUTED_SHADOW);
-        pd_text(c, x + 6, y + 2 * ROW_H, "sdmc:/pokedaisy/roms/", PD_VALUE, PD_VALUE_SHADOW);
+        pd_text(c, x + 6, y + 2 * ROW_H, "sdmc:/switch/nosplitnx/roms/", PD_VALUE, PD_VALUE_SHADOW);
         return;
     }
     for (int r = 0; r < rows && m->scroll + r < m->count; r++) {

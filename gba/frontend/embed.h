@@ -26,7 +26,7 @@ struct ListGame
 // The GBA games in the roms folder (Ultra Violet also as its .ips with a FireRed 1.0 ROM), with
 // their saves in saves (key.sav; a .sav beside the ROM is copied in when the game starts). What
 // each ROM is is kept in saves/gba-rom-list.txt.
-std::vector<ListGame> Find(const std::string& roms, const std::string& saves);
+std::vector<ListGame> Find(const std::string& roms, const std::string& saves, const std::string& cacheDir = "");
 
 // A game's picture, built in: a square JPEG (512x512). False if there is none.
 bool Art(const std::string& name, const unsigned char*& jpeg, size_t& size);
@@ -112,6 +112,9 @@ struct Options
 {
     std::string roms, saves; // as for Find
     std::string data;        // its settings (gba-settings.ini) and save states (states/)
+    std::string states;      // optional save states directory (default: data/states)
+    std::string cacheDir;    // optional ROM scan cache directory (default: saves)
+    std::string cheatsDir;   // optional cheats directory (default: GbaCheats::FolderFor(saves))
     bool fullscreen = true;  // else a window of w x h
     int w = 1280, h = 720;
     const AchievementsHost* achievements = nullptr; // null: no RetroAchievements

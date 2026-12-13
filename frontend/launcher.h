@@ -732,26 +732,29 @@ inline void LoadLook(const std::string& cfg, const std::string& folder, Theme& t
     t.background = nullptr;
     if (ConfigValue(cfg, "list_background") != "picture") return;
     std::vector<unsigned char> data;
-    for (const char* name : { "/background.jpg", "/background.png", "/background.jpeg" })
+    for (const std::string& base : { folder + "/icons", folder })
     {
-        if (!ReadFile(folder + name, data)) continue;
-        if (!ImageAllowed(data.data(), data.size())) continue;
-        int w = 0, h = 0, n = 0;
-        unsigned char* px = stbi_load_from_memory(data.data(), (int)data.size(), &w, &h, &n, 4);
-        if (!px) continue;
-        const int step = std::max(1, (std::max(w, h) + 2047) / 2048);
-        b.w = std::max(1, w / step);
-        b.h = std::max(1, h / step);
-        b.px.resize((size_t)b.w * b.h);
-        for (int y = 0; y < b.h; y++)
-            for (int x = 0; x < b.w; x++)
-            {
-                const unsigned char* p = px + ((size_t)y * step * w + (size_t)x * step) * 4;
-                b.px[(size_t)y * b.w + x] = 0xFF000000u | p[0] << 16 | p[1] << 8 | p[2];
-            }
-        stbi_image_free(px);
-        t.background = &b;
-        return;
+        for (const char* name : { "/background.jpg", "/background.png", "/background.jpeg" })
+        {
+            if (!ReadFile(base + name, data)) continue;
+            if (!ImageAllowed(data.data(), data.size())) continue;
+            int w = 0, h = 0, n = 0;
+            unsigned char* px = stbi_load_from_memory(data.data(), (int)data.size(), &w, &h, &n, 4);
+            if (!px) continue;
+            const int step = std::max(1, (std::max(w, h) + 2047) / 2048);
+            b.w = std::max(1, w / step);
+            b.h = std::max(1, h / step);
+            b.px.resize((size_t)b.w * b.h);
+            for (int y = 0; y < b.h; y++)
+                for (int x = 0; x < b.w; x++)
+                {
+                    const unsigned char* p = px + ((size_t)y * step * w + (size_t)x * step) * 4;
+                    b.px[(size_t)y * b.w + x] = 0xFF000000u | p[0] << 16 | p[1] << 8 | p[2];
+                }
+            stbi_image_free(px);
+            t.background = &b;
+            return;
+        }
     }
 }
 

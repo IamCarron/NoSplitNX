@@ -570,7 +570,7 @@ uint32_t ReadRa(void* p, uint32_t address, uint8_t* buffer, uint32_t bytes)
 struct App
 {
     // Where things are
-    std::string data, roms, saves, states;
+    std::string data, roms, saves, states, cheatsDir;
     Settings set;
 
     SDL_Window* win = nullptr;
@@ -836,20 +836,25 @@ struct App
         Games::MakeDir(states);
         set.Load(data + "/settings.ini");
         listCache = saves + "/rom-list.txt";
+        cheatsDir.clear();
     }
 
     // The launcher's folders (embed.h): its roms and saves, and this one's settings and save
     // states in data, named so as not to be taken for the launcher's own.
-    void UseFolders(const std::string& romsDir, const std::string& savesDir, const std::string& dataDir)
+    void UseFolders(const std::string& romsDir, const std::string& savesDir, const std::string& dataDir,
+                    const std::string& statesDir = "", const std::string& cacheDir = "", const std::string& cheatsDirArg = "")
     {
         data = dataDir;
         roms = romsDir;
         saves = savesDir;
-        states = data + "/states";
+        states = statesDir.empty() ? (data + "/states") : statesDir;
+        cheatsDir = cheatsDirArg;
         Games::MakeDir(saves);
         Games::MakeDir(states);
+        const std::string& cacheBase = cacheDir.empty() ? saves : cacheDir;
+        Games::MakeDir(cacheBase);
         set.Load(data + "/gba-settings.ini");
-        listCache = saves + "/gba-rom-list.txt";
+        listCache = cacheBase + "/gba-rom-list.txt";
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1097,7 +1102,8 @@ struct App
                 pkWide ? "active" : "none", g.isGb ? "GB/GBC" : "GBA", g.patch.c_str(), (unsigned)soldCrc);
 #ifdef GBAW_CHEATS
         cheatBus.core = core;
-        cheatsFile = GbaCheats::FolderFor(saves) + "/" + g.key + "-on.txt";
+        const std::string cdir = cheatsDir.empty() ? GbaCheats::FolderFor(saves) : cheatsDir;
+        cheatsFile = cdir + "/" + g.key + "-on.txt";
         // (Test scripts play test builds of the games, which no one else has: taken as known.)
         if (cheats.Start(cheatBus, Games::Header(rom, 0xAC, 4), rom.size() > 0xBC ? rom[0xBC] : 0, g.known || testMode))
         {
@@ -3730,17 +3736,19 @@ bool InitSdl()
 namespace GbaWide
 {
 
-std::vector<ListGame> Find(const std::string& roms, const std::string& saves)
+std::vector<ListGame> Find(const std::string& roms, const std::string& saves, const std::string& cacheDir)
 {
     std::vector<ListGame> out;
     Games::MakeDir(saves);
+    const std::string& cacheBase = cacheDir.empty() ? saves : cacheDir;
+    Games::MakeDir(cacheBase);
     // One cache per roms folder. The launcher looks at roms and at the app folder in turn;
     // a single shared cache would drop the first folder's results when the second was saved.
     unsigned long h = 2166136261u;
     for (unsigned char c : roms) h = (h ^ c) * 16777619u;
     char cache[64];
     snprintf(cache, sizeof cache, "/gba-rom-list-%08lx.txt", h);
-    for (const Games::Game& g : Games::Scan(roms, saves, saves + cache))
+    for (const Games::Game& g : Games::Scan(roms, saves, cacheBase + cache))
     {
         ListGame l;
         l.key = g.key;
@@ -3799,7 +3807,7 @@ bool Play(const std::string& file, const Options& o)
     app->ra = o.achievements;
     app->uiHost = o.ui;
     app->hostAccent = o.accent;
-    app->UseFolders(o.roms, o.saves, o.data);
+    app->UseFolders(o.roms, o.saves, o.data, o.states, o.cacheDir, o.cheatsDir);
     if (const char* script = getenv("GBAW_TEST_SCRIPT"))
         if (*script) app->LoadScript(script);
     if (!app->OpenWindow(o.fullscreen ? 0 : o.w, o.fullscreen ? 0 : o.h, o.fullscreen ? 1 : 0))

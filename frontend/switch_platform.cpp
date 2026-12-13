@@ -28,6 +28,7 @@
 #include "rom_music.h"
 #include "ui_lang_sdl.h"
 #include "controls.h"
+#include "switch_layout.h"
 #ifdef SSR_GBA
 #include <map>
 #include "gba_games.h" // Pokemon GBA Widescreen, built in: its GBA games (CMakeLists.txt, SSR_GBA_DIR)
@@ -71,7 +72,7 @@ std::vector<std::string> g_args;
 std::vector<char*> g_argv;
 // A test run from test.txt (testrun.h), and the .nro to start again for the next one.
 TestRun::State g_test;
-std::string g_self;
+std::string g_self, g_rootDir;
 
 // Owns native Nintendo Switch audout playback on a background thread while PickGame is on
 // screen and tears it down completely before handing off to the main emulator SDL audio loop.
@@ -361,13 +362,24 @@ bool Playable(const Launcher::Game& g)
     return false;
 }
 
-// The settings: settings.cfg in the program's folder (ssrecomp.cfg before; an old one is renamed).
+// The settings: config/settings.cfg inside the app's root folder (migrating legacy root files).
 std::string SettingsPath(const std::string& dir)
 {
-    const std::string cfgPath = dir + "/settings.cfg", oldCfg = dir + "/ssrecomp.cfg";
+    const SwitchLayout::Paths p = SwitchLayout::MakePaths(dir);
     struct stat cst;
-    if (stat(cfgPath.c_str(), &cst) != 0 && stat(oldCfg.c_str(), &cst) == 0) rename(oldCfg.c_str(), cfgPath.c_str());
-    return cfgPath;
+    if (stat(p.settingsCfg.c_str(), &cst) != 0)
+    {
+        for (const std::string& legacy : { dir + "/settings.cfg", dir + "/ssrecomp.cfg" })
+        {
+            if (stat(legacy.c_str(), &cst) == 0)
+            {
+                mkdir(p.config.c_str(), 0777);
+                rename(legacy.c_str(), p.settingsCfg.c_str());
+                break;
+            }
+        }
+    }
+    return p.settingsCfg;
 }
 
 #ifdef SSR_ALL_GAMES
@@ -451,7 +463,7 @@ std::string InstallHomeIcons(const std::vector<Launcher::Game>& games)
     if (g_self.empty()) return "FAILED: NO PROGRAM PATH";
     std::vector<SwitchForwarder::Entry> entries;
     std::vector<std::string> done;
-    const std::string dir = g_self.substr(0, g_self.find_last_of('/'));
+    const std::string dir = !g_rootDir.empty() ? g_rootDir : SwitchLayout::ResolveRootDir(g_self.c_str());
     for (const Launcher::Game& g : games)
     {
         if (!Playable(g)) continue;
@@ -487,7 +499,7 @@ std::string InstallHomeIcons(const std::vector<Launcher::Game>& games)
     }
     if (entries.empty()) return "NO GAMES TO ADD";
     {
-        const std::string debugDir = g_self.substr(0, g_self.find_last_of('/')) + "/forwarder-debug";
+        const std::string debugDir = dir + "/forwarder-debug";
         struct stat ds;
         SwitchForwarder::SetDebugFolder(stat(debugDir.c_str(), &ds) == 0 ? debugDir : "");
     }
@@ -512,7 +524,8 @@ std::string InstallHomeIcons(const std::vector<Launcher::Game>& games)
 // autoFrames > 0: the list is shown that many frames and the selected game played (test runs:
 // "arg --show-list" in test.txt, to time a game started after the list).
 // cfgPath: the settings file, for the settings page (Y).
-int PickGame(std::vector<Launcher::Game>& games, int selected, const std::string& cfgPath, int autoFrames = 0)
+int PickGame(std::vector<Launcher::Game>& games, int selected, const std::string& cfgPath,
+             const std::string& rootDir = "", int autoFrames = 0)
 {
     Framebuffer fb;
     if (R_FAILED(framebufferCreate(&fb, nwindowGetDefault(), 1280, 720, PIXEL_FORMAT_RGBA_8888, 2))) return selected;
@@ -579,9 +592,9 @@ int PickGame(std::vector<Launcher::Game>& games, int selected, const std::string
     Menu updateMenu;
 #endif
 #endif
-    // The list's look (GAME LIST on the settings page: COLOUR, and BACKGROUND, a picture in this
-    // folder), read again when one of them changes.
-    const std::string listDir = cfgPath.substr(0, cfgPath.find_last_of('/'));
+    // The list's look (GAME LIST on the settings page: COLOUR, and BACKGROUND, a picture in
+    // icons/ or the app root), read again when one of them changes.
+    const std::string listDir = !rootDir.empty() ? rootDir : cfgPath.substr(0, cfgPath.find_last_of('/'));
     Launcher::Theme theme;
     Launcher::Background background;
     UiLang::DetectSystem();
@@ -707,7 +720,7 @@ int PickGame(std::vector<Launcher::Game>& games, int selected, const std::string
         }
         if (downloadCovers)
         {
-            const std::string dataDir = g_self.empty() ? listDir : g_self.substr(0, g_self.find_last_of('/'));
+            const std::string dataDir = !rootDir.empty() ? rootDir : listDir;
             showStatusModal("DOWNLOAD COVERS", "DOWNLOADING...", "PLEASE WAIT...", std::string(), true, 0);
             auto httpGet = [](const std::string& url, const std::string& auth, int& st, std::string& body, std::string& err) {
                 return Achievements::HttpGet(url, auth, "NoSplitNX/1.2", 15L, 8u << 20, st, body, err);
@@ -727,7 +740,7 @@ int PickGame(std::vector<Launcher::Game>& games, int selected, const std::string
             modalTitle = "DOWNLOAD COVERS";
             modalMsg = res;
             modalDetail = (r.skippedHacksNoKey > 0 && !r.usedSgdb)
-                        ? "PUT A FREE STEAMGRIDDB API KEY IN SGDB_API_KEY.TXT FOR ROM HACK COVERS."
+                        ? "PUT A FREE STEAMGRIDDB API KEY IN CONFIG/SGDB_API_KEY.TXT FOR ROM HACK COVERS."
                         : std::string();
         }
 #ifdef SSR_UPDATER
@@ -1210,7 +1223,10 @@ int PickGame(std::vector<Launcher::Game>& games, int selected, const std::string
 static bool FulldexFolder(const std::string& folder)
 {
     struct stat st;
-    if (stat((folder + "/settings.cfg").c_str(), &st) == 0 || stat((folder + "/ssrecomp.cfg").c_str(), &st) == 0) return true;
+    if (stat((folder + "/config/settings.cfg").c_str(), &st) == 0 ||
+        stat((folder + "/settings.cfg").c_str(), &st) == 0 ||
+        stat((folder + "/ssrecomp.cfg").c_str(), &st) == 0)
+        return true;
     DIR* d = opendir(folder.c_str());
     if (!d) return false;
     bool own = false;
@@ -1239,13 +1255,15 @@ static void MoveSavesIn(const std::string& folder)
     }
     closedir(d);
     if (names.empty()) return;
-    const std::string saves = folder + "/saves";
+    const std::string saves = folder + "/saves", states = folder + "/states";
     mkdir(saves.c_str(), 0777);
     for (const std::string& n : names)
     {
         struct stat st;
-        if (stat((saves + "/" + n).c_str(), &st) != 0 && rename((folder + "/" + n).c_str(), (saves + "/" + n).c_str()) == 0)
-            fprintf(stderr, "[switch] save %s moved into %s\n", n.c_str(), saves.c_str());
+        const std::string& dstDir = SwitchLayout::detail::IsDsOrGbaStateName(n) ? states : saves;
+        if (&dstDir == &states) mkdir(states.c_str(), 0777);
+        if (stat((dstDir + "/" + n).c_str(), &st) != 0 && rename((folder + "/" + n).c_str(), (dstDir + "/" + n).c_str()) == 0)
+            fprintf(stderr, "[switch] %s moved into %s\n", n.c_str(), dstDir.c_str());
     }
 }
 
@@ -1309,13 +1327,14 @@ std::vector<Launcher::Game> FindGames(const std::string& dir, bool& ownFolder)
     {
         std::map<std::string, std::vector<uint32_t>> art;
         const size_t before = games.size();
-        GbaGames::AddWithGbaFolder(dir + "/roms", dir + "/saves", games, art);
+        const SwitchLayout::Paths paths = SwitchLayout::MakePaths(dir);
+        GbaGames::AddWithGbaFolder(paths.roms, paths.saves, games, art, paths.cache);
         const std::string gbaApp = "sdmc:/switch/pokemon-gba-wide";
         struct stat st;
         if (dir != gbaApp && stat((gbaApp + "/roms").c_str(), &st) == 0)
         {
             const size_t mine = games.size();
-            GbaGames::Add(gbaApp + "/roms", gbaApp + "/saves", games, art);
+            GbaGames::Add(gbaApp + "/roms", gbaApp + "/saves", games, art, paths.cache);
             for (size_t i = mine; i < games.size(); i++)
                 for (size_t j = before; j < mine; j++)
                     if (games[j].code == games[i].code) games[i].where = "IN GBA-WIDE";
@@ -1350,15 +1369,13 @@ static std::string g_jitMarker, g_fastMemMarker;
 
 bool Start(int& argc, char**& argv)
 {
-    // The folder the .nro was started from (the Homebrew Menu passes its path), or the usual one.
-    std::string dir = "sdmc:/switch/nosplitnx";
-    if (argc > 0 && argv[0] && strncmp(argv[0], "sdmc:/", 6) == 0)
-    {
-        std::string self = argv[0];
-        size_t slash = self.find_last_of('/');
-        if (slash != std::string::npos && slash > 5) dir = self.substr(0, slash);
-    }
-    mkdir(dir.c_str(), 0777);
+    // The folder the .nro was started from (or sdmc:/switch/nosplitnx when placed at SD root or /switch/).
+    const char* selfArg = argc > 0 ? argv[0] : nullptr;
+    const std::string dir = SwitchLayout::ResolveRootDir(selfArg);
+    g_rootDir = dir;
+    const SwitchLayout::Paths paths = SwitchLayout::MakePaths(dir);
+    std::vector<std::string> migNotes;
+    SwitchLayout::Migrate(dir, selfArg, &migNotes);
     chdir(dir.c_str());
     if (argc > 0 && argv[0] && argv[0][0])
     {
@@ -1371,11 +1388,11 @@ bool Start(int& argc, char**& argv)
     std::string testNotes;
     // (Not when started with arguments, which are then used as they are.)
     const bool testRun = argc < 2 && TestRun::Setup(dir, testArgs, g_test, testNotes);
-    const std::string logPath = testRun ? g_test.results + "/game.log" : dir + "/game.log";
+    const std::string logPath = testRun ? g_test.results + "/game.log" : paths.gameLog;
 
-    // Messages go to game.log beside the game, as run.sh does on a PC, with the frame timing,
+    // Messages go to logs/game.log, as run.sh does on a PC, with the frame timing,
     // so that a log can be sent with a bug report. The last session's log is kept as
-    // game-previous.log: QUIT to the game list starts the program again, which would otherwise
+    // logs/game-previous.log: QUIT to the game list starts the program again, which would otherwise
     // replace the log of the game just played with the list's few lines. (Only a log longer
     // than the list's is kept, so going to the list twice keeps the game's.)
     if (!testRun)
@@ -1383,7 +1400,7 @@ bool Start(int& argc, char**& argv)
         struct stat ls;
         if (stat(logPath.c_str(), &ls) == 0 && ls.st_size > 1024)
         {
-            const std::string prev = dir + "/game-previous.log";
+            const std::string prev = paths.prevLog;
             remove(prev.c_str());
             rename(logPath.c_str(), prev.c_str());
         }
@@ -1393,7 +1410,8 @@ bool Start(int& argc, char**& argv)
     // stall emulation or rendering on synchronous FAT32 SD writes; perf summaries and exits flush.
     setvbuf(stderr, nullptr, _IOFBF, 8192);
     setenv("SSR_PERF", "1", 0);
-    fprintf(stderr, "[switch] started from %s\n", argc > 0 && argv[0] ? argv[0] : "?");
+    fprintf(stderr, "[switch] started from %s (root %s)\n", argc > 0 && argv[0] ? argv[0] : "?", dir.c_str());
+    for (const std::string& noteLine : migNotes) fprintf(stderr, "%s\n", noteLine.c_str());
     fputs(testNotes.c_str(), stderr);
     UiLang::DetectSystem();
     {
@@ -1516,7 +1534,7 @@ bool Start(int& argc, char**& argv)
             // (Shown for 90 frames, then the game played last, as if chosen.)
             testArgs.erase(showList);
             for (Launcher::Game& g : games) Launcher::FindArt(g, dir);
-            chosen = PickGame(games, chosen, SettingsPath(dir), 90);
+            chosen = PickGame(games, chosen, SettingsPath(dir), dir, 90);
             fprintf(stderr, "[switch] test run: %s, after the game list\n", games[chosen].rom.c_str());
         }
         else if (testRun)
@@ -1531,9 +1549,9 @@ bool Start(int& argc, char**& argv)
             // made no difference) that slowed the game drawn after it, putting each picture
             // together taking HeartGold 12 ms a frame on the Switch instead of 4, and a start
             // after it was as fast as ever (test runs, "arg --show-list"). So the choice is noted
-            // in last-game.txt and start-chosen, the program starts again (as QUIT does to show
+            // in settings.cfg and start-chosen, the program starts again (as QUIT does to show
             // the list), and that start plays the game without showing the list.
-            const std::string chosenMarker = dir + "/start-chosen";
+            const std::string chosenMarker = paths.cache + "/start-chosen";
             struct stat ms;
             const bool alreadyChosen = stat(chosenMarker.c_str(), &ms) == 0;
             if (alreadyChosen) remove(chosenMarker.c_str());
@@ -1557,9 +1575,13 @@ bool Start(int& argc, char**& argv)
                     for (const Launcher::Game& other : games)
                         if (g.art.empty() && !g.hack && !other.hack && !other.art.empty() && other.code == g.code) g.art = other.art;
 #ifdef SSR_UPDATER
-                Updater::Init(dir, dir, g_self);
+                {
+                    const size_t selfSlash = g_self.find_last_of('/');
+                    const std::string progDir = selfSlash != std::string::npos ? g_self.substr(0, selfSlash) : dir;
+                    Updater::Init(progDir, paths.config, g_self);
+                }
 #endif
-                chosen = PickGame(games, chosen, SettingsPath(dir));
+                chosen = PickGame(games, chosen, SettingsPath(dir), dir);
 #ifdef SSR_UPDATER
                 // (Installed: the new .nro started as this one ends.)
                 if (chosen < 0 && Updater::RestartPending()) Updater::Restart();
@@ -1596,7 +1618,10 @@ bool Start(int& argc, char**& argv)
         GbaWide::Options o;
         o.roms = game.rom.substr(0, game.rom.find_last_of('/'));
         o.saves = game.folder;
-        o.data = dir;
+        o.data = paths.config;
+        o.states = paths.states;
+        o.cacheDir = paths.cache;
+        o.cheatsDir = paths.cheats;
         o.fullscreen = true;
         o.ui = GbaHostUi::Api();
         o.accent = Launcher::ConfigValue(SettingsPath(dir), "list_colour");
@@ -1622,10 +1647,11 @@ bool Start(int& argc, char**& argv)
     // the saves folder of the game's own folder.
     fprintf(stderr, "[switch] %s (game code %s), save %s%s\n", rom.c_str(), code[0] ? code : "?",
         SavePath(game).c_str(), ownFolder ? "" : " (from another folder)");
-    // The settings: settings.cfg beside the game (ssrecomp.cfg before; an old one is renamed).
+    // The settings: config/settings.cfg inside the app's root folder.
     const std::string cfgPath = SettingsPath(dir);
     g_args = { argc > 0 && argv[0] ? argv[0] : "pokemon-ds-wide", rom, "--save", SavePath(game), "--fullscreen",
-               "--config", cfgPath };
+               "--config", cfgPath, "--state-dir", paths.states, "--backup-dir", paths.backups,
+               "--data-dir", paths.config };
     // A game that is not recompiled (Black, White, Black 2, White 2) comes with its function table, made on the
     // PC by tools/bw2/funcmap.py or tools/bw1/funcmap.py; its layouts follow the functions that
     // run. SoulSilver and HeartGold need none (their layouts come from their own tables, built into the program)
@@ -1707,7 +1733,7 @@ bool Start(int& argc, char**& argv)
             jit = false;
             fprintf(stderr, "[switch] L held: the interpreter this time\n");
         }
-        const std::string marker = dir + "/jit-starting", fastMemMarker = dir + "/fastmem-starting";
+        const std::string marker = paths.cache + "/jit-starting", fastMemMarker = paths.cache + "/fastmem-starting";
         if (stat(fastMemMarker.c_str(), &st) == 0)
         {
             // (Fast memory is the likelier cause, so the JIT stays on this time.)

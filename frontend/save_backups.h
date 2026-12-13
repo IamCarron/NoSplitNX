@@ -24,9 +24,10 @@ inline std::vector<unsigned char> Read(const std::string& path)
     fclose(f);
     return ok ? data : std::vector<unsigned char>();
 }
-inline std::vector<Entry> List(const std::string& save)
+inline std::vector<Entry> List(const std::string& save, const std::string& backupDir = "")
 {
-    const fs::path p = fs::u8path(save), dir = p.parent_path() / "backups";
+    const fs::path p = fs::u8path(save);
+    const fs::path dir = backupDir.empty() ? (p.parent_path() / "backups") : fs::u8path(backupDir);
     const std::string stem = p.stem().u8string();
     std::vector<Entry> entries;
     std::error_code ec;
@@ -75,13 +76,13 @@ inline bool Replace(const std::string& target, const std::vector<unsigned char>&
     return true;
 }
 inline bool Restore(const std::string& save, const std::string& backup, size_t expected,
-                    std::vector<unsigned char>& restored, std::string& error)
+                    std::vector<unsigned char>& restored, std::string& error, const std::string& backupDir = "")
 {
     restored.clear();
     std::error_code linked;
     if(fs::is_symlink(fs::symlink_status(fs::u8path(save),linked)))
     {error="LINKED SAVE - RESTORE FROM ITS ORIGINAL FOLDER";return false;}
-    const auto entries=List(save);
+    const auto entries=List(save, backupDir);
     if(std::none_of(entries.begin(),entries.end(),[&](const Entry& e){return e.path==backup;}))
     {error="BACKUP IS NO LONGER AVAILABLE";return false;}
     auto data=Read(backup);
