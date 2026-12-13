@@ -53,9 +53,26 @@ repeated animation frames. The adaptive fallback does not guarantee full speed.
 ## Quick setup
 
 1. **Download [`nosplitnx-switch.zip`](../../releases/latest)** and extract it to the root of your SD card. This creates `/switch/nosplitnx/` with an empty `roms` folder in it.
-2. **Copy your ROMs** (`.nds`, `.gba`, any file names) into `/switch/nosplitnx/roms/`. Put ROM hack patches in the same place: NoSplitNX finds the matching clean ROM and applies the patch for you.
+2. **Copy your ROMs** (`.nds`, `.gba`, `.gb`, `.gbc`, any file names — loose inside `roms/`, in 1-level subfolders like `roms/NDS/` or `roms/GBA/`, or inside `.zip` archives which are unpacked once automatically) into `/switch/nosplitnx/roms/`. Put ROM hack patches in the same place: NoSplitNX finds the matching clean ROM and applies the patch for you.
 3. On a Switch running Atmosphère, **hold R while starting any installed game** to open the Homebrew Menu with full memory (Album mode doesn't have enough memory and isn't supported).
 4. Start **NoSplitNX** and pick a game.
+
+### Switch SD card folder layout
+
+Everything NoSplitNX creates lives inside `/switch/nosplitnx/` so your SD root and `/switch/` stay clean:
+
+| Folder | Contents |
+|---|---|
+| `roms/` | DS, GBA, GB and GBC ROMs, ROM hack patches and 1-level subfolders |
+| `saves/` | Game saves (`.sav`) |
+| `states/` | Save states and quick/auto-resume states |
+| `backups/` | Automatic save backups |
+| `cheats/` | `usrcheat.dat` and per-game code files (`.txt`) |
+| `icons/` | Downloaded or custom cover art and custom background images |
+| `config/` | Settings (`settings.cfg`, `gba-settings.ini`), `firmware.bin`, caches and PokeDaisy data |
+| `logs/` | Session logs (`game.log`, `game-previous.log`) |
+
+Existing saves, states, backups, cheats, icons and settings from older releases are automatically migrated into these folders at startup without overwriting newer files.
 
 On later starts NoSplitNX opens on the game you played last.
 
@@ -67,9 +84,9 @@ On later starts NoSplitNX opens on the game you played last.
 |---|---|
 | ![NoSplitNX pause menu](docs/screenshots/switch-pause-menu.png) | ![NoSplitNX settings](docs/screenshots/switch-settings.png) |
 
-- **Game showcase and cartridges:** the selected game appears in a 3DS-style showcase with its cartridge, serial, and whether a save exists. Games are shown as DS and GBA cartridge cards, with **ALL**, **DS** and **GBA** tabs.
+- **Game showcase and cartridges:** the selected game appears in a 3DS-style showcase with its cartridge, serial, and whether a save exists. Games are shown as DS, GBA and GB/C cartridge cards, with **ALL**, **DS**, **GBA** and **GB/C** tabs.
 - **Music from your own ROM:** when you select a game, the list plays its music, taken from the ROM you selected, with a sound visualiser. No audio ships with the program.
-- **Covers:** add your own art to `icons/` (named after the game code, e.g. `IREO.png`, or after the ROM file). You can also pick **Download Covers** in the game list settings to fetch the missing covers online (Wi-Fi needed). [More on covers](#covers).
+- **Covers:** add your own art to `/switch/nosplitnx/icons/` (named after the game code, e.g. `IREO.png`, or after the ROM file). You can also pick **Download Covers** in the game list settings to fetch the missing covers online (Wi-Fi needed). [More on covers](#covers).
 - **Your language:** menus follow the console's language (English, Spanish, Italian, French, German, Japanese or Korean). You can also choose a language under **Display → Language**, separate from the game's own language.
 - **Themes:** colour themes for the list and menus.
 - **Touch and controller:** every screen works by touch in handheld mode and by controller alone.
@@ -87,7 +104,7 @@ Start any game straight from the Switch HOME Menu, without a PC:
 **Download Covers** looks up box art for every game that doesn't have a cover yet, then saves it in `icons/`:
 
 - **Clean games:** from the free Libretro Thumbnails collection. No account needed.
-- **ROM hacks:** from [SteamGridDB](https://www.steamgriddb.com), if you add your free API key. Put the key in `/switch/nosplitnx/sgdb_api_key.txt`, or add `sgdb_api_key=YOURKEY` to `settings.cfg`.
+- **ROM hacks:** from [SteamGridDB](https://www.steamgriddb.com), if you add your free API key. Put the key in `/switch/nosplitnx/config/sgdb_api_key.txt`, or add `sgdb_api_key=YOURKEY` to `config/settings.cfg`.
 
 ---
 
@@ -114,10 +131,14 @@ Every button can be remapped under **Controls → Keys and Buttons**. In GBA gam
 ## Features in the games
 
 - **60 FPS (DS):** adds intermediate 3D frames. On Switch, sustained slowdown temporarily pauses those extra frames; they are tried again after normal speed recovers. The FPS counter measures display output, including repeated frames.
-- **Overworld zoom and look around (DS):** zoom steps of 1×, 1.5× and 2×, plus panning with the Right Stick. The view zooms back in for dialogue, menus and battles if **Auto Zoom In** is on.
-- **Battle button styles:** the games' own Gen 5 buttons (**Strip**, the default) with Poké Ball party bars, plus **Sun and Moon**, **Corner**, **Panel** and **Classic**. HG-Engine's Mega Evolution button is supported in HeartGold and SoulSilver hacks.
-- **Fast forward:** hold or toggle ZR.
-- **Save backups:** a `backups` folder keeps dated copies of your saves, made at start-up and every 30 minutes of play. You can restore them from the pause menu.
+- **Screen Layout & Battle Layout:** widescreen merged view is the default, or switch to split, side-by-side, stacked or single-screen layouts — including a dedicated **Battle Layout** during battles — from **Settings → Graphics** or the game list settings.
+- **Overworld zoom & Battle Zoom:** DS zoom steps of 1×, 1.5× and 2× (saved between launches) with panning via the Right Stick and **Auto Zoom In** for dialogue and menus, plus **Battle Zoom** (`1.25×` / `1.5×`) in Gen 5 games.
+- **Battle button styles:** choose between **Modern** (live PokeDaisy Battle Strip, default) and **Strip / Standard** (authentic DS touch-screen plates). HG-Engine's Mega Evolution button is supported in HeartGold and SoulSilver hacks.
+- **Fast forward & Fast Forward Music:** hold or toggle **ZR** (when enabled in Graphics on Switch); choose **Steady** music (keeps music at normal speed and pitch) or **Sped Up** in **Settings → Sound** for both DS and GBA/GBC games.
+- **Save states, Undo & Retry Battle:** quick save/load slots (`SELECT + L / R` when **Select Shortcuts** is on in Controls), **Undo Last Load**, **Retry Last Battle** and **Undo Turn**.
+- **Game Clock, GBA Slot 2 & Memory Link:** advance the DS clock for time-of-day or seasonal events, insert a GBA game into Slot 2 for Pal Park and dual-slot encounters in Gen 4, and link Pokémon Black/White saves into Black 2/White 2 via **Memory Link**.
+- **Optional Gameplay modifiers:** OFF-by-default options under **Settings → Gameplay** (**HMs Without Teaching**, **Exp All**, **Perfect IVs** and **No EVs** on DS; **No HMs**, **Exp Share**, **Level Cap**, **Shiny Odds**, **Reusable TMs**, **Instant Text**, **Run Indoors** and **Wild Encounters** on GBA), automatically pausing RetroAchievements when enabled.
+- **Save backups:** `/switch/nosplitnx/backups/` keeps dated copies of your saves, made at start-up and every 30 minutes of play. You can restore them from the pause menu.
 - **Cheats:** see [Cheats](#cheats).
 - **RetroAchievements:** see [RetroAchievements](#retroachievements).
 

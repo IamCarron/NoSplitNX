@@ -6121,9 +6121,7 @@ int main(int argc, char** argv)
             menu.items.push_back({ "BACK", "" });
             return;
         }
-#ifndef __SWITCH__
         static const char* large[] = { "AUTO", "TOP", "BOTTOM" };
-#endif
         menu.items.clear();
         menuIds.clear();
         auto add = [&](int id, const char* label, const std::string& value, bool info = false) {
@@ -10752,15 +10750,15 @@ int main(int argc, char** argv)
             const int want = std::clamp((int)(frameTime * ffRefreshes * 48000 + 0.5), 1, (int)(audioBuf.size() / 2));
             if (got > 1 && got != want)
             {
-                static std::vector<int16_t> squeeze;
-                squeeze.assign(audioBuf.begin(), audioBuf.begin() + (size_t)got * 2);
+                static std::vector<int16_t> fastSamples;
+                fastSamples.assign(audioBuf.begin(), audioBuf.begin() + (size_t)got * 2);
                 for (int i = 0; i < want; i++)
                 {
                     const double at = (double)i * (got - 1) / std::max(1, want - 1);
                     const int a = (int)at, b = std::min(a + 1, got - 1);
                     const double f = at - a;
                     for (int ch = 0; ch < 2; ch++)
-                        audioBuf[(size_t)i * 2 + ch] = (int16_t)std::lround(squeeze[(size_t)a * 2 + ch] * (1.0 - f) + squeeze[(size_t)b * 2 + ch] * f);
+                        audioBuf[(size_t)i * 2 + ch] = (int16_t)std::lround(fastSamples[(size_t)a * 2 + ch] * (1.0 - f) + fastSamples[(size_t)b * 2 + ch] * f);
                 }
                 got = want;
             }

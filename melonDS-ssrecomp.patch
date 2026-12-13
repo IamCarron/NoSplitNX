@@ -286,10 +286,10 @@ index a9489ca..3907990 100644
      if (numLiterals)
      {
 diff --git a/src/ARMJIT_A64/ARMJIT_Compiler.cpp b/src/ARMJIT_A64/ARMJIT_Compiler.cpp
-index e5355f2..3515d14 100644
+index e5355f2..930592a 100644
 --- a/src/ARMJIT_A64/ARMJIT_Compiler.cpp
 +++ b/src/ARMJIT_A64/ARMJIT_Compiler.cpp
-@@ -16,6 +16,10 @@
+@@ -16,7 +16,12 @@
      with melonDS. If not, see http://www.gnu.org/licenses/.
  */
  
@@ -298,9 +298,11 @@ index e5355f2..3515d14 100644
 +#endif
 +
  #include "ARMJIT_Compiler.h"
++#include <vector>
  
  #include "../ARMJIT_Internal.h"
-@@ -25,11 +29,18 @@
+ #include "../ARMInterpreter.h"
+@@ -25,11 +30,18 @@
  #include "../ARMJIT_Global.h"
  
  #include <stdlib.h>
@@ -319,7 +321,7 @@ index e5355f2..3515d14 100644
  namespace melonDS
  {
  
-@@ -206,9 +217,43 @@ void Compiler::PopRegs(bool saveHiRegs, bool saveRegsToBeChanged)
+@@ -206,9 +218,55 @@ void Compiler::PopRegs(bool saveHiRegs, bool saveRegsToBeChanged)
      }
  }
  
@@ -327,26 +329,38 @@ index e5355f2..3515d14 100644
 +// (The code memory's two mappings, kept so that they can be given back at the program's end even if
 +// the compiler is never destroyed: the Homebrew Menu cannot take the memory back while they are
 +// there, and the console stays black instead of showing the game list.)
-+static void* g_jitRW = nullptr;
-+static void* g_jitRX = nullptr;
-+static void* g_jitBase = nullptr;
-+static bool g_jitCode = false, g_jitView = false;
-+extern "C" void SsrJitRelease()
++// (Each compiler's, kept in a list: a second console made in the same run (a reset, a test's
++// reference console) has its own, and keeping only the newest left the first one's mapped, so the
++// Homebrew Menu could not take the memory back and stopped with an error on QUIT, 2001-0106.)
++struct SsrJitMem { void* rw; void* rx; void* base; bool code, view; };
++static std::vector<SsrJitMem> g_jitMems;
++static void SsrJitReleaseOne(SsrJitMem& m)
 +{
 +    constexpr size_t JitMemSize = ARMJIT_Global::CodeMemorySliceSize;
-+    if (g_jitView)
++    if (m.view)
 +    {
-+        const Result r = svcUnmapProcessMemory(g_jitRW, envGetOwnProcessHandle(), (u64)g_jitRX, JitMemSize);
++        const Result r = svcUnmapProcessMemory(m.rw, envGetOwnProcessHandle(), (u64)m.rx, JitMemSize);
 +        fprintf(stderr, "[jit] writable view unmapped: 0x%x\n", (unsigned)r);
-+        g_jitView = false;
++        m.view = false;
 +    }
-+    if (g_jitCode)
++    if (m.code)
 +    {
-+        const Result r = svcUnmapProcessCodeMemory(envGetOwnProcessHandle(), (u64)g_jitRX, (u64)g_jitBase, JitMemSize);
++        const Result r = svcUnmapProcessCodeMemory(envGetOwnProcessHandle(), (u64)m.rx, (u64)m.base, JitMemSize);
 +        fprintf(stderr, "[jit] code memory unmapped: 0x%x\n", (unsigned)r);
-+        if (R_SUCCEEDED(r)) free(g_jitBase);
-+        g_jitCode = false;
++        if (R_SUCCEEDED(r)) free(m.base);
++        m.code = false;
 +    }
++}
++static void SsrJitReleaseFor(void* rx)
++{
++    for (size_t i = 0; i < g_jitMems.size(); i++)
++        if (g_jitMems[i].rx == rx) { SsrJitReleaseOne(g_jitMems[i]); g_jitMems.erase(g_jitMems.begin() + i); break; }
++    fflush(stderr);
++}
++extern "C" void SsrJitRelease()
++{
++    for (SsrJitMem& m : g_jitMems) SsrJitReleaseOne(m);
++    g_jitMems.clear();
 +    fflush(stderr);
 +}
 +#endif
@@ -363,7 +377,7 @@ index e5355f2..3515d14 100644
      JitRWBase = aligned_alloc(0x1000, JitMemSize);
  
      JitRXStart = (u8*)&__start__ - JitMemSize - 0x1000;
-@@ -231,14 +276,22 @@ Compiler::Compiler(melonDS::NDS& nds) : Arm64Gen::ARM64XEmitter(), NDS(nds)
+@@ -231,14 +289,22 @@ Compiler::Compiler(melonDS::NDS& nds) : Arm64Gen::ARM64XEmitter(), NDS(nds)
          }
      }
  
@@ -378,7 +392,7 @@ index e5355f2..3515d14 100644
 +    // (Each step says in the log whether it worked: on the Switch nothing else would.)
 +    Result rc = JitRXStart ? svcMapProcessCodeMemory(envGetOwnProcessHandle(), (u64)JitRXStart, (u64)JitRWBase, JitMemSize) : (Result)-1;
 +    fprintf(stderr, "[jit] code memory at %p: 0x%x\n", JitRXStart, (unsigned)rc);
-+    if (R_SUCCEEDED(rc)) { g_jitRX = JitRXStart; g_jitRW = JitRWStart; g_jitBase = JitRWBase; g_jitCode = true; }
++    if (R_SUCCEEDED(rc)) g_jitMems.push_back({ JitRWStart, JitRXStart, JitRWBase, true, false });
 +    if (R_SUCCEEDED(rc))
 +    {
 +        rc = svcSetProcessMemoryPermission(envGetOwnProcessHandle(), (u64)JitRXStart, JitMemSize, Perm_Rx);
@@ -388,13 +402,13 @@ index e5355f2..3515d14 100644
 +    {
 +        rc = svcMapProcessMemory(JitRWStart, envGetOwnProcessHandle(), (u64)JitRXStart, JitMemSize);
 +        fprintf(stderr, "[jit] writable view at %p: 0x%x\n", JitRWStart, (unsigned)rc);
-+        if (R_SUCCEEDED(rc)) g_jitView = true;
++        if (R_SUCCEEDED(rc) && !g_jitMems.empty() && g_jitMems.back().rx == JitRXStart) g_jitMems.back().view = true;
 +    }
 +    fflush(stderr);
  
      virtmemUnlock();
  
-@@ -453,17 +506,10 @@ Compiler::Compiler(melonDS::NDS& nds) : Arm64Gen::ARM64XEmitter(), NDS(nds)
+@@ -453,17 +519,10 @@ Compiler::Compiler(melonDS::NDS& nds) : Arm64Gen::ARM64XEmitter(), NDS(nds)
  Compiler::~Compiler()
  {
  #ifdef __SWITCH__
@@ -406,7 +420,7 @@ index e5355f2..3515d14 100644
 -        assert(succeded);
 -        free(JitRWBase);
 -    }
-+    SsrJitRelease();
++    SsrJitReleaseFor(JitRXStart); // (its own: another compiler's stays)
  #endif
  
 -    ARMJIT_Global::FreeCodeMem(CodeMemBase);
@@ -1174,7 +1188,7 @@ index 8db1cca..15bdc00 100644
      else          return Run7();
  }
 diff --git a/src/GPU.cpp b/src/GPU.cpp
-index e1c7ddc..57e0b7a 100644
+index e1c7ddc..a1ff120 100644
 --- a/src/GPU.cpp
 +++ b/src/GPU.cpp
 @@ -16,6 +16,30 @@
@@ -1208,7 +1222,24 @@ index e1c7ddc..57e0b7a 100644
  #include <string.h>
  #include "NDS.h"
  #include "GPU.h"
-@@ -884,17 +908,33 @@ void GPU::StartHBlank(u32 line) noexcept
+@@ -91,6 +115,8 @@ GPU::~GPU() noexcept
+ 
+ void GPU::ResetVRAMCache() noexcept
+ {
++    OAMDirty = 0x3; // Reset and savestate load can replace OAM without WriteOAM.
++
+     for (int i = 0; i < 9; i++)
+         VRAMDirty[i] = NonStupidBitField<128*1024/VRAMDirtyGranularity>();
+ 
+@@ -193,7 +219,6 @@ void GPU::Reset() noexcept
+ 
+     ResetVRAMCache();
+ 
+-    OAMDirty = 0x3;
+     PaletteDirty = 0xF;
+ }
+ 
+@@ -884,17 +909,33 @@ void GPU::StartHBlank(u32 line) noexcept
      {
          // draw
          // note: this should start 48 cycles after the scanline start
@@ -1246,11 +1277,30 @@ index e1c7ddc..57e0b7a 100644
          }
  
          NDS.CheckDMAs(0, 0x02);
+diff --git a/src/GPU.h b/src/GPU.h
+index fd5ad82..b8ad313 100644
+--- a/src/GPU.h
++++ b/src/GPU.h
+@@ -499,6 +499,14 @@ public:
+         OAMDirty |= 1 << (addr / 1024);
+     }
+ 
++    bool TakeOAMDirty(u32 unit) noexcept
++    {
++        const u32 mask = 1u << unit;
++        const bool dirty = (OAMDirty & mask) != 0;
++        OAMDirty &= ~mask;
++        return dirty;
++    }
++
+     template <typename T>
+     inline T ReadVRAMFlat_Texture(u32 addr) const
+     {
 diff --git a/src/GPU2D_Soft.cpp b/src/GPU2D_Soft.cpp
-index 2f8afcb..092ed22 100644
+index 2f8afcb..8092408 100644
 --- a/src/GPU2D_Soft.cpp
 +++ b/src/GPU2D_Soft.cpp
-@@ -16,9 +16,16 @@
+@@ -16,9 +16,17 @@
      with melonDS. If not, see http://www.gnu.org/licenses/.
  */
  
@@ -1260,6 +1310,7 @@ index 2f8afcb..092ed22 100644
  #include "GPU.h"
  #include "GPU3D.h"
 +#include "SsrProf.h" // ssrecomp
++#include "SsrEdge.h"
 +
 +// ssrecomp: layers (bit 0-3 BG0-BG3, bit 4 sprites) the frontend asks not to be drawn, per 2D engine.
 +// Display only; the emulated registers are not touched.
@@ -1267,7 +1318,7 @@ index 2f8afcb..092ed22 100644
  
  namespace melonDS
  {
-@@ -30,7 +37,8 @@ SoftRenderer::SoftRenderer(melonDS::GPU& gpu)
+@@ -30,7 +38,8 @@ SoftRenderer::SoftRenderer(melonDS::GPU& gpu)
      // mosaic table is initialized at compile-time
  }
  
@@ -1277,11 +1328,11 @@ index 2f8afcb..092ed22 100644
  {
      u32 coloreffect = 0;
      u32 eva, evb;
-@@ -102,6 +110,147 @@ u32 SoftRenderer::ColorComposite(int i, u32 val1, u32 val2) const
+@@ -102,6 +111,177 @@ u32 SoftRenderer::ColorComposite(int i, u32 val1, u32 val2) const
      return val1;
  }
  
-+void SoftRenderer::RecordEdges(u32 line)
++void SoftRenderer::RecordEdges(u32 line, bool trackGap)
 +{
 +    // The 6 bits per channel of a layer pixel as the finished line has them (see the end of
 +    // DrawScanline).
@@ -1300,9 +1351,16 @@ index 2f8afcb..092ed22 100644
 +            // column in (a background scrolled by one pixel: the sky of the Fly animation):
 +            // the 2D layer is what the view continues beside the screen. (See MergedEdgeColumn.)
 +            auto is3D = [&](int x) { return (BGOBJLine[x] >> 24 & 0xC0) == 0x40; };
++            auto isSprite = [](u32 f) { return (f & 0x40) ? (f & 0x80) != 0 : (f & 0x90) != 0; };
 +            bool inner = is3D(i) && !is3D(i + dir);
-+            for (int k = 2; k < 9 && inner; k++)
-+                inner = (BGOBJLine[i + dir * k] >> 24) == (BGOBJLine[i + dir] >> 24);
++            u32 layer = 0;
++            for (int k = 1; k < 9 && inner; k++)
++            {
++                const u32 f = BGOBJLine[i + dir * k] >> 24;
++                if (isSprite(f) || f == layer) continue;
++                if (!layer && (f & 0xC0) != 0x40) layer = f;
++                else inner = false;
++            }
 +            if (inner) i += dir;
 +        }
 +        const u32 val1 = BGOBJLine[i], val2 = BGOBJLine[256 + i];
@@ -1348,6 +1406,31 @@ index 2f8afcb..092ed22 100644
 +        else if ((master >> 14) == 2) shown = ColorBrightnessDown(shown, factor, 0xF);
 +        EdgeColour[CurUnit->Num][line * 2 + side] = toXRGB(shown);
 +        EdgeBlend[CurUnit->Num][line * 2 + side] = (u16)(eva | evb << 8);
++        u32 under = 0;
++        auto isSprite = [](u32 f) { return (f & 0x40) ? (f & 0x80) != 0 : (f & 0x90) != 0; };
++        auto isBG = [](u32 f) { return !(f & 0xF0) && (f & 0x0F); };
++        if (isSprite(flag1))
++        {
++            for (int k = 0; k < 2 && !under; k++)
++            {
++                const int c = i + dir * k;
++                u32 v = BGOBJLine[256 + c];
++                if (k == 1 && !isSprite(BGOBJLine[c] >> 24)) v = BGOBJLine[c];
++                const u32 f = v >> 24;
++                if (!isBG(f)) continue;
++                u32 u = v;
++                if ((blendCnt & f) && (WindowMask[c] & 0x20))
++                {
++                    const u32 effect = (blendCnt >> 6) & 3;
++                    if (effect == 2) u = ColorBrightnessUp(v, CurUnit->EVY, 0x8);
++                    else if (effect == 3) u = ColorBrightnessDown(v, CurUnit->EVY, 0x7);
++                }
++                if ((master >> 14) == 1) u = ColorBrightnessUp(u, factor, 0x0);
++                else if ((master >> 14) == 2) u = ColorBrightnessDown(u, factor, 0xF);
++                under = 0xFF000000 | toXRGB(u);
++            }
++        }
++        EdgeUnder[CurUnit->Num][line * 2 + side] = under;
 +        bool flat = true;
 +        for (int k = 1; k < 8 && flat; k++)
 +        {
@@ -1357,10 +1440,20 @@ index 2f8afcb..092ed22 100644
 +        // A bitmap background: where the game shows a captured picture of the screen
 +        // (BG2 or BG3 as an extended bitmap, or BG2 in the large-bitmap mode).
 +        const u32 mode = CurUnit->DispCnt & 7;
-+        const bool bitmap = (flag1 & 0xC0) == 0 &&
-+            (((flag1 & 0x04) && ((mode == 5 && (CurUnit->BGCnt[2] & 0x80)) || mode == 6)) ||
-+             ((flag1 & 0x08) && mode >= 3 && mode <= 5 && (CurUnit->BGCnt[3] & 0x80)));
-+        EdgeFlat[CurUnit->Num][line * 2 + side] = (flat ? 1 : 0) | (bitmap ? 2 : 0);
++        auto isBitmap = [&](u32 flag) {
++            return (flag & 0xC0) == 0 &&
++                (((flag & 0x04) && ((mode == 5 && (CurUnit->BGCnt[2] & 0x80)) || mode == 6)) ||
++                 ((flag & 0x08) && mode >= 3 && mode <= 5 && (CurUnit->BGCnt[3] & 0x80)));
++        };
++        const bool bitmap = isBitmap(flag1);
++        const bool shaded = (((master >> 14) == 1 || (master >> 14) == 2) && (master & 0x1F)) ||
++            (((blendCnt >> 6) & 3) >= 2 && CurUnit->EVY && (blendCnt & 0x21));
++        const bool gap = trackGap && (CurUnit->DispCnt & 0x30108) == 0x10108 && !(rc_hide_layers[0] & 1) &&
++            flag1 == 0x20 && !shaded && (WindowMask[i] & 0x01) && _3DLine && (_3DLine[i] >> 24) == 0;
++        const bool underSeeThrough = (flag1 & 0xC0) == 0x40 && !GPU.GPU3D.IsRendererAccelerated() &&
++            (flag1 & 0x1F) < 31 && isBitmap(flag2) && (blendCnt & ((flag2 & 0x0F) << 8));
++        EdgeFlat[CurUnit->Num][line * 2 + side] = (flat ? 1 : 0) | (bitmap ? 2 : 0) |
++            (gap ? melonDS::SsrEdge3DGap : 0) | (underSeeThrough ? melonDS::SsrEdgeSeeThrough : 0);
 +    }
 +}
 +
@@ -1388,18 +1481,6 @@ index 2f8afcb..092ed22 100644
 +LineCache Cache[2][192];
 +u32 CacheEpoch[2] = { 1, 1 };
 +
-+struct SpriteCache
-+{
-+    bool valid, empty;
-+    u32 epoch, count;
-+    u8 regs[160];
-+    u32 obj[256];
-+    u8 objWindow[256];
-+};
-+SpriteCache SpriteLines[2][192];
-+u32 SpriteEpoch[2] = { 1, 1 };
-+u8 OAMSeen[2][0x400];
-+
 +// Whether the engine's palettes (BG and OBJ, 1 KB) differ from when this was last asked.
 +u8 PaletteSeen[2][0x400];
 +bool PaletteChanged(const u8* palette, u32 num)
@@ -1425,7 +1506,20 @@ index 2f8afcb..092ed22 100644
  void SoftRenderer::DrawScanline(u32 line, Unit* unit)
  {
      CurUnit = unit;
-@@ -115,20 +264,22 @@ void SoftRenderer::DrawScanline(u32 line, Unit* unit)
+@@ -109,26 +289,34 @@ void SoftRenderer::DrawScanline(u32 line, Unit* unit)
+     int stride = GPU.GPU3D.IsRendererAccelerated() ? (256*3 + 1) : 256;
+     u32* dst = &Framebuffer[CurUnit->Num][stride * line];
+ 
+-    int n3dline = line;
++    const u32 n3dline = line;
+     line = GPU.VCount;
++    const bool trackGap = TrackWideGaps && CurUnit->Num == 0;
++    const auto invalidateGap = [&](u32 y) {
++        if (!trackGap || y >= 192) return;
++        for (int side = 0; side < 2; ++side) EdgeFlat[0][y * 2 + side] &= ~melonDS::SsrEdge3DGap;
++        Cache[0][y].valid = false;
++    };
+ 
      if (CurUnit->Num == 0)
      {
          auto bgDirty = GPU.VRAMDirty_ABG.DeriveState(GPU.VRAMMap_ABG, GPU);
@@ -1454,7 +1548,7 @@ index 2f8afcb..092ed22 100644
      }
  
      bool forceblank = false;
-@@ -147,7 +298,10 @@ void SoftRenderer::DrawScanline(u32 line, Unit* unit)
+@@ -147,7 +335,10 @@ void SoftRenderer::DrawScanline(u32 line, Unit* unit)
      if (CurUnit->Num == 0)
      {
          if (!GPU.GPU3D.IsRendererAccelerated())
@@ -1465,12 +1559,20 @@ index 2f8afcb..092ed22 100644
          else if (CurUnit->CaptureLatch && (((CurUnit->CaptureCnt >> 29) & 0x3) != 1))
          {
              _3DLine = GPU.GPU3D.GetLine(n3dline);
-@@ -170,8 +324,63 @@ void SoftRenderer::DrawScanline(u32 line, Unit* unit)
+@@ -157,6 +348,7 @@ void SoftRenderer::DrawScanline(u32 line, Unit* unit)
+ 
+     if (forceblank)
+     {
++        invalidateGap(n3dline);
+         for (int i = 0; i < 256; i++)
+             dst[i] = 0xFFFFFFFF;
+ 
+@@ -170,8 +362,68 @@ void SoftRenderer::DrawScanline(u32 line, Unit* unit)
      u32 dispmode = CurUnit->DispCnt >> 16;
      dispmode &= (CurUnit->Num ? 0x1 : 0x3);
  
 +    LineCache* cache = nullptr;
-+    if (line < 192 && (u32)n3dline == line && dispmode == 1 && !CurUnit->CaptureLatch && !GPU.GPU3D.IsRendererAccelerated())
++    if (line < 192 && n3dline == line && dispmode == 1 && !CurUnit->CaptureLatch && !GPU.GPU3D.IsRendererAccelerated())
 +    {
 +        cache = &Cache[CurUnit->Num][line];
 +        const u32 num = CurUnit->Num;
@@ -1514,11 +1616,17 @@ index 2f8afcb..092ed22 100644
 +        }
 +        if (with3D) memcpy(cache->line3D, _3DLine, sizeof(cache->line3D));
 +    }
++    else
++    {
++        invalidateGap(n3dline);
++        if (line != n3dline) invalidateGap(line);
++    }
 +
      // always render regular graphics
+-    DrawScanline_BGOBJ(line);
 +    const s32 refsBefore[4] = { CurUnit->BGXRefInternal[0], CurUnit->BGXRefInternal[1],
 +                                CurUnit->BGYRefInternal[0], CurUnit->BGYRefInternal[1] };
-     DrawScanline_BGOBJ(line);
++    DrawScanline_BGOBJ(line, trackGap && n3dline == line && !CurUnit->CaptureLatch);
 +    if (cache)
 +    {
 +        cache->refStep[0] = CurUnit->BGXRefInternal[0] - refsBefore[0];
@@ -1529,7 +1637,7 @@ index 2f8afcb..092ed22 100644
      CurUnit->UpdateMosaicCounters(line);
  
      switch (dispmode)
-@@ -303,6 +511,12 @@ void SoftRenderer::DrawScanline(u32 line, Unit* unit)
+@@ -303,6 +555,12 @@ void SoftRenderer::DrawScanline(u32 line, Unit* unit)
  
          *(u64*)&dst[i] = c | ((c & 0x00C0C0C000C0C0C0) >> 6) | 0xFF000000FF000000;
      }
@@ -1542,7 +1650,7 @@ index 2f8afcb..092ed22 100644
  }
  
  void SoftRenderer::VBlankEnd(Unit* unitA, Unit* unitB)
-@@ -576,7 +790,7 @@ void SoftRenderer::DoCapture(u32 line, u32 width)
+@@ -576,7 +834,7 @@ void SoftRenderer::DoCapture(u32 line, u32 width)
  template<u32 bgmode>
  void SoftRenderer::DrawScanlineBGMode(u32 line)
  {
@@ -1551,7 +1659,7 @@ index 2f8afcb..092ed22 100644
      u16* bgCnt = CurUnit->BGCnt;
      for (int i = 3; i >= 0; i--)
      {
-@@ -631,7 +845,7 @@ void SoftRenderer::DrawScanlineBGMode(u32 line)
+@@ -631,7 +889,7 @@ void SoftRenderer::DrawScanlineBGMode(u32 line)
  
  void SoftRenderer::DrawScanlineBGMode6(u32 line)
  {
@@ -1560,7 +1668,7 @@ index 2f8afcb..092ed22 100644
      u16* bgCnt = CurUnit->BGCnt;
      for (int i = 3; i >= 0; i--)
      {
-@@ -659,7 +873,7 @@ void SoftRenderer::DrawScanlineBGMode6(u32 line)
+@@ -659,7 +917,7 @@ void SoftRenderer::DrawScanlineBGMode6(u32 line)
  
  void SoftRenderer::DrawScanlineBGMode7(u32 line)
  {
@@ -1569,9 +1677,12 @@ index 2f8afcb..092ed22 100644
      u16* bgCnt = CurUnit->BGCnt;
      // mode 7 only has text-mode BG0 and BG1
  
-@@ -691,11 +905,29 @@ void SoftRenderer::DrawScanlineBGMode7(u32 line)
+@@ -689,13 +947,36 @@ void SoftRenderer::DrawScanlineBGMode7(u32 line)
+     }
+ }
  
- void SoftRenderer::DrawScanline_BGOBJ(u32 line)
+-void SoftRenderer::DrawScanline_BGOBJ(u32 line)
++void SoftRenderer::DrawScanline_BGOBJ(u32 line, bool trackGap)
  {
 +    if (line < 192)
 +        for (int i = 0; i < 4; i++)
@@ -1595,16 +1706,21 @@ index 2f8afcb..092ed22 100644
      {
          for (int i = 0; i < 256; i++)
              BGOBJLine[i] = 0xFF3F3F3F;
-+        if (line < 192) memset(&LayerFlags[CurUnit->Num][line * 256], 0x20, 256);
++        if (line < 192)
++        {
++            memset(&LayerFlags[CurUnit->Num][line * 256], 0x20, 256);
++            if (trackGap)
++                for (int side = 0; side < 2; ++side) EdgeFlat[0][line * 2 + side] &= ~melonDS::SsrEdge3DGap;
++        }
  
          return;
      }
-@@ -741,11 +973,17 @@ void SoftRenderer::DrawScanline_BGOBJ(u32 line)
+@@ -741,11 +1022,17 @@ void SoftRenderer::DrawScanline_BGOBJ(u32 line)
  
      if (!GPU.GPU3D.IsRendererAccelerated())
      {
 +        u8* layerFlags = line < 192 ? &LayerFlags[CurUnit->Num][line * 256] : nullptr;
-+        if (line < 192) RecordEdges(line);
++        if (line < 192) RecordEdges(line, trackGap);
 +        u8* objPrio = line < 192 ? &ObjPrio[CurUnit->Num][line * 256] : nullptr;
 +        const u32* objLine = OBJLine[CurUnit->Num];
          for (int i = 0; i < 256; i++)
@@ -1617,7 +1733,7 @@ index 2f8afcb..092ed22 100644
              BGOBJLine[i] = ColorComposite(i, val1, val2);
          }
      }
-@@ -859,16 +1097,6 @@ void SoftRenderer::DrawScanline_BGOBJ(u32 line)
+@@ -859,16 +1146,6 @@ void SoftRenderer::DrawScanline_BGOBJ(u32 line)
  }
  
  
@@ -1634,7 +1750,7 @@ index 2f8afcb..092ed22 100644
  
  void SoftRenderer::DrawPixel_Accel(u32* dst, u16 color, u32 flag)
  {
-@@ -965,6 +1193,57 @@ void SoftRenderer::DrawBG_Text(u32 line, u32 bgnum)
+@@ -965,6 +1242,57 @@ void SoftRenderer::DrawBG_Text(u32 line, u32 bgnum)
      else
          tilemapaddr += ((yoff & 0xF8) << 3);
  
@@ -1692,7 +1808,24 @@ index 2f8afcb..092ed22 100644
      u16 curtile;
      u16* curpal;
      u32 pixelsaddr;
-@@ -1599,23 +1878,99 @@ void SoftRenderer::DrawSprites(u32 line, Unit* unit)
+@@ -1508,7 +1836,15 @@ void SoftRenderer::ApplySpriteMosaicX()
+ 
+     if (CurUnit->OBJMosaicSize[0] == 0) return;
+ 
+-    u32* objLine = OBJLine[CurUnit->Num];
++    const u32 num = CurUnit->Num;
++    if (LineObjEmpty[num]) return;
++    u32* objLine = OBJLine[num];
++    // Keep the cached row in its original form: the mosaic size can change after DrawSprites.
++    if (objLine != OBJLineScratch[num])
++    {
++        memcpy(OBJLineScratch[num], objLine, sizeof(OBJLineScratch[num]));
++        objLine = OBJLine[num] = OBJLineScratch[num];
++    }
+ 
+     u8* curOBJXMosaicTable = MosaicTable[CurUnit->OBJMosaicSize[0]].data();
+ 
+@@ -1599,23 +1935,95 @@ void SoftRenderer::DrawSprites(u32 line, Unit* unit)
  
          CurUnit->OBJMosaicY = 0;
          CurUnit->OBJMosaicYCount = 0;
@@ -1707,12 +1840,9 @@ index 2f8afcb..092ed22 100644
 +    if (!(CurUnit->DispCnt & 0x1000))
 +    {
 +        NumSprites[num] = 0;
-+        if (!LineObjEmpty[num])
-+        {
-+            memset(OBJLine[num], 0, 256*4);
-+            memset(OBJWindow[num], 0, 256);
-+            LineObjEmpty[num] = true;
-+        }
++        LineObjEmpty[num] = true;
++        OBJLine[num] = ZeroObjLine;
++        OBJWindow[num] = ZeroObjWindow;
 +        return;
 +    }
 +
@@ -1733,11 +1863,12 @@ index 2f8afcb..092ed22 100644
 +    // ssrecomp: like the lines in DrawScanline, a line's sprites are only drawn again if
 +    // the OAM, the sprite VRAM or the registers changed (see LineCache).
 +    const u8* oamNow = &GPU.OAM[num ? 0x400 : 0];
-+    if (changed || memcmp(OAMSeen[num], oamNow, 0x400))
++    if (GPU.TakeOAMDirty(num) && memcmp(OAMSeen[num], oamNow, sizeof(OAMSeen[num])))
 +    {
-+        memcpy(OAMSeen[num], oamNow, 0x400);
-+        SpriteEpoch[num]++;
++        memcpy(OAMSeen[num], oamNow, sizeof(OAMSeen[num]));
++        changed = true;
 +    }
++    if (changed) SpriteEpoch[num]++;
 +    SpriteCache* cache = line < 192 ? &SpriteLines[num][line] : nullptr;
 +    if (cache)
 +    {
@@ -1748,16 +1879,14 @@ index 2f8afcb..092ed22 100644
 +            if (cache->empty)
 +            {
 +                NumSprites[num] = 0;
-+                if (!LineObjEmpty[num])
-+                {
-+                    memset(OBJLine[num], 0, 256*4);
-+                    memset(OBJWindow[num], 0, 256);
-+                    LineObjEmpty[num] = true;
-+                }
++                LineObjEmpty[num] = true;
++                OBJLine[num] = ZeroObjLine;
++                OBJWindow[num] = ZeroObjWindow;
 +                return;
 +            }
-+            memcpy(OBJLine[num], cache->obj, sizeof(cache->obj));
-+            memcpy(OBJWindow[num], cache->objWindow, sizeof(cache->objWindow));
++            // Read the cached scanline in place instead of copying into scratch.
++            OBJLine[num] = cache->obj;
++            OBJWindow[num] = cache->window;
 +            NumSprites[num] = cache->count;
 +            LineObjEmpty[num] = false;
 +            return;
@@ -1765,16 +1894,16 @@ index 2f8afcb..092ed22 100644
 +        cache->epoch = SpriteEpoch[num];
 +        memcpy(cache->regs, regs, regBytes);
 +    }
++    OBJLine[num] = cache ? cache->obj : OBJLineScratch[num];
++    OBJWindow[num] = cache ? cache->window : OBJWindowScratch[num];
++    // DrawSpritesLine skips memset when LineObjEmpty[num] is true; only reuse that fact when this cache slot is already empty.
++    LineObjEmpty[num] = cache && cache->valid && cache->empty;
++    if (cache) cache->valid = false;
 +    DrawSpritesLine(line);
 +    if (cache)
 +    {
 +        cache->count = NumSprites[num];
 +        cache->empty = LineObjEmpty[num];
-+        if (!cache->empty)
-+        {
-+            memcpy(cache->obj, OBJLine[num], sizeof(cache->obj));
-+            memcpy(cache->objWindow, OBJWindow[num], sizeof(cache->objWindow));
-+        }
 +        cache->valid = true;
 +    }
 +}
@@ -1798,7 +1927,7 @@ index 2f8afcb..092ed22 100644
  
      u16* oam = (u16*)&GPU.OAM[CurUnit->Num ? 0x400 : 0];
  
-@@ -1634,15 +1989,29 @@ void SoftRenderer::DrawSprites(u32 line, Unit* unit)
+@@ -1634,15 +2042,29 @@ void SoftRenderer::DrawSprites(u32 line, Unit* unit)
          64, 32, 64, 8
      };
  
@@ -1809,7 +1938,8 @@ index 2f8afcb..092ed22 100644
 +    int numByPrio[4] = {0, 0, 0, 0};
 +    // Those not on this line (by the tests below) are left out here already.
 +    for (int sprnum = 127; sprnum >= 0; sprnum--)
-+    {
+     {
+-        for (int sprnum = 127; sprnum >= 0; sprnum--)
 +        const u16* attrib = &oam[sprnum*4];
 +        if ((attrib[0] & 0x0300) == 0x0200) continue; // disabled
 +        u32 height = spriteheight[(attrib[0] >> 14) | ((attrib[1] & 0xC000) >> 12)];
@@ -1820,8 +1950,7 @@ index 2f8afcb..092ed22 100644
 +    }
 +
 +    for (int prio = 3; prio >= 0; prio--)
-     {
--        for (int sprnum = 127; sprnum >= 0; sprnum--)
++    {
 +        for (int k = 0; k < numByPrio[prio]; k++)
          {
 +            const int sprnum = byPrio[prio][k];
@@ -1833,7 +1962,7 @@ index 2f8afcb..092ed22 100644
              bool iswin = (((attrib[0] >> 10) & 0x3) == 2);
  
              u32 sprline;
-@@ -1707,6 +2076,7 @@ void SoftRenderer::DrawSprites(u32 line, Unit* unit)
+@@ -1707,6 +2129,7 @@ void SoftRenderer::DrawSprites(u32 line, Unit* unit)
              }
          }
      }
@@ -1842,10 +1971,10 @@ index 2f8afcb..092ed22 100644
  
  template<bool window>
 diff --git a/src/GPU2D_Soft.h b/src/GPU2D_Soft.h
-index 4beaf8f..9060b9d 100644
+index 4beaf8f..a4b88d2 100644
 --- a/src/GPU2D_Soft.h
 +++ b/src/GPU2D_Soft.h
-@@ -35,7 +35,36 @@ public:
+@@ -35,7 +35,43 @@ public:
  
      void DrawScanline(u32 line, Unit* unit) override;
      void DrawSprites(u32 line, Unit* unit) override;
@@ -1861,10 +1990,17 @@ index 4beaf8f..9060b9d 100644
 +    // EdgeBlend: how it mixes with the 3D world, eva | evb << 8 (in 16ths, as the DS blends:
 +    // own * eva + 3D * evb): 16 if it covers it (or there is no 3D below), 16 << 8 if the 3D
 +    // layer is on top. EdgeFlat: bit 0 if the 8 pixels at that edge all have that colour and
-+    // layer (a fill, as opposed to a picture), bit 1 if that layer is a bitmap background.
++    // layer (a fill, as opposed to a picture), bit 1 if that layer is a bitmap background,
++    // SsrEdge3DGap (bit 2, SsrEdge.h) and SsrEdgeSeeThrough (bit 3: the 3D layer on top is
++    // see-through there, over a bitmap background it is blended with; known only where the
++    // processor draws the 3D).
++    // EdgeUnder: where that layer is a sprite over a background (BG0-BG3), the background's
++    // colour as the screen would show it without the sprite (0xFF000000 | XRGB8888); 0 if not.
 +    u32 EdgeColour[2][192 * 2] = {};
 +    u16 EdgeBlend[2][192 * 2] = {};
 +    u8 EdgeFlat[2][192 * 2] = {};
++    bool TrackWideGaps = false;
++    u32 EdgeUnder[2][192 * 2] = {};
 +    // ssrecomp: each line's background scroll registers (BG0-3 x and y), per 2D engine.
 +    u16 LineScroll[2][192][4][2] = {};
 +    // ssrecomp: each line's colour effect and master brightness registers (BLDCNT, BLDY,
@@ -1882,27 +2018,51 @@ index 4beaf8f..9060b9d 100644
  private:
      melonDS::GPU& GPU;
      alignas(8) u32 BGOBJLine[256*3];
-@@ -45,6 +74,9 @@ private:
+@@ -43,10 +79,28 @@ private:
  
-     alignas(8) u32 OBJLine[2][256];
-     alignas(8) u8 OBJWindow[2][256];
+     alignas(8) u8 WindowMask[256];
+ 
+-    alignas(8) u32 OBJLine[2][256];
+-    alignas(8) u8 OBJWindow[2][256];
+-
+-    u32 NumSprites[2];
++    struct SpriteCache
++    {
++        bool valid, empty;
++        u32 epoch, count;
++        u8 regs[160];
++        alignas(8) u32 obj[256];
++        alignas(8) u8 window[256];
++    };
++    SpriteCache SpriteLines[2][192] {};
++    u32 SpriteEpoch[2] = { 1, 1 };
++    u8 OAMSeen[2][0x400] {};
++    alignas(8) u32 ZeroObjLine[256] {};
++    alignas(8) u8 ZeroObjWindow[256] {};
++    alignas(8) u32 OBJLineScratch[2][256] {};
++    alignas(8) u8 OBJWindowScratch[2][256] {};
++    u32* OBJLine[2] = { ZeroObjLine, ZeroObjLine };
++    u8* OBJWindow[2] = { ZeroObjWindow, ZeroObjWindow };
 +    // ssrecomp: tracks whether OBJLine/OBJWindow are already known all-zero for each 2D engine
 +    // so zero-sprite scanlines avoid repeated clears, memcmps, and SpriteCache/LineCache copies.
-+    bool LineObjEmpty[2] = { false, false };
++    bool LineObjEmpty[2] = { true, true };
++
++    u32 NumSprites[2] {};
  
-     u32 NumSprites[2];
- 
-@@ -118,13 +150,24 @@ private:
+     u8* CurBGXMosaicTable;
+     array2d<u8, 16, 256> MosaicTable = []() constexpr
+@@ -118,13 +172,24 @@ private:
          return rb | g | 0xFF000000;
      }
      u32 ColorComposite(int i, u32 val1, u32 val2) const;
 +    // ssrecomp: fills EdgeColour and EdgeFlat for a line (before it is composited).
-+    void RecordEdges(u32 line);
++    void RecordEdges(u32 line, bool trackGap);
  
      template<u32 bgmode> void DrawScanlineBGMode(u32 line);
      void DrawScanlineBGMode6(u32 line);
      void DrawScanlineBGMode7(u32 line);
-     void DrawScanline_BGOBJ(u32 line);
+-    void DrawScanline_BGOBJ(u32 line);
++    void DrawScanline_BGOBJ(u32 line, bool trackGap);
  
 -    static void DrawPixel_Normal(u32* dst, u16 color, u32 flag);
 +    // ssrecomp: defined here so that it is inlined into the drawing loops.
@@ -1919,7 +2079,7 @@ index 4beaf8f..9060b9d 100644
  
      typedef void (*DrawPixel)(u32* dst, u16 color, u32 flag);
 diff --git a/src/GPU3D.cpp b/src/GPU3D.cpp
-index 1204741..1165a22 100644
+index 1204741..d725ca6 100644
 --- a/src/GPU3D.cpp
 +++ b/src/GPU3D.cpp
 @@ -16,6 +16,8 @@
@@ -2178,7 +2338,7 @@ index 1204741..1165a22 100644
      if (!GeometryEnabled || FlushRequest ||
          (CmdPIPE.IsEmpty() && !(GXStat & (1<<27))))
      {
-@@ -2456,12 +2562,75 @@ bool YSort(Polygon* a, Polygon* b)
+@@ -2456,12 +2562,76 @@ bool YSort(Polygon* a, Polygon* b)
      return a->SortKey < b->SortKey;
  }
  
@@ -2246,7 +2406,8 @@ index 1204741..1165a22 100644
          if (RenderingEnabled)
          {
 +            // ssrecomp: the pictures still being sent to the graphics chip read the registers
-+            // and polygons this changes (GPU3D_WideGpu.h, WideGpuSend).
++            // and polygons this changes (GPU3D_WideGpu.h, WideGpuSend). (Not another console's.)
++            if (!Unseen)
 +            {
 +                SsrProf::Scope prof(SsrProf::SendWait);
 +                WideGpuSendJoin(-1);
@@ -2254,7 +2415,7 @@ index 1204741..1165a22 100644
              if (FlushRequest)
              {
                  if (NumPolygons)
-@@ -2487,6 +2656,71 @@ void GPU3D::VBlank() noexcept
+@@ -2487,6 +2657,71 @@ void GPU3D::VBlank() noexcept
  
                  RenderNumPolygons = NumPolygons;
                  RenderFrameIdentical = false;
@@ -2326,7 +2487,7 @@ index 1204741..1165a22 100644
              }
              else
              {
-@@ -2499,6 +2733,13 @@ void GPU3D::VBlank() noexcept
+@@ -2499,6 +2734,13 @@ void GPU3D::VBlank() noexcept
                      && memcmp(RenderEdgeTable, EdgeTable, 8*2) == 0
                      && memcmp(RenderFogDensityTable + 1, FogDensityTable, 32) == 0
                      && memcmp(RenderToonTable, ToonTable, 32*2) == 0;
@@ -2340,10 +2501,11 @@ index 1204741..1165a22 100644
              }
  
              RenderDispCnt = DispCnt;
-@@ -2535,7 +2776,63 @@ void GPU3D::VBlank() noexcept
+@@ -2535,7 +2777,64 @@ void GPU3D::VBlank() noexcept
  
  void GPU3D::VCount215(GPU& gpu) noexcept
  {
++    if (Unseen) return; // (ssrecomp: see Unseen)
 +    SsrProf::Scope prof(SsrProf::Render3D); // ssrecomp
 +    if (InterpDeferred && InterpolationEnabled)
 +    {
@@ -2405,7 +2567,7 @@ index 1204741..1165a22 100644
  
  void GPU3D::SetRenderXPos(u16 xpos) noexcept
 diff --git a/src/GPU3D.h b/src/GPU3D.h
-index 08c2208..d9ecd5c 100644
+index 08c2208..b3cf4d5 100644
 --- a/src/GPU3D.h
 +++ b/src/GPU3D.h
 @@ -20,6 +20,7 @@
@@ -2464,7 +2626,7 @@ index 08c2208..d9ecd5c 100644
  
      s32 CycleCount = 0;
      s32 VertexPipeline = 0;
-@@ -273,6 +290,13 @@ public:
+@@ -273,6 +290,17 @@ public:
  
      bool RenderFrameIdentical = false; // not part of the hardware state, don't serialize
  
@@ -2472,13 +2634,17 @@ index 08c2208..d9ecd5c 100644
 +    // display frame (30 fps) get an in-between image, built from the previous and the new
 +    // geometry, on the first of those two frames. Only what is displayed changes.
 +    bool InterpolationEnabled = false;
++    // ssrecomp: a console whose pictures nobody sees (fast forward's music copy,
++    // frontend/ff_music.h): no 3D picture is drawn, and nothing waits on the widescreen world's
++    // threads, which are the game's.
++    bool Unseen = false;
 +    u32 InterpolatedFrames = 0; // statistics
 +    u32 InterpSkipped = 0;      // statistics: in-between frames left out (InterpSkipLog)
 +
      bool AbortFrame = false;
  
      u64 Timestamp = 0;
-@@ -322,6 +346,37 @@ public:
+@@ -322,6 +350,37 @@ public:
      u32 CurRAMBank = 0;
  
      std::array<Polygon*,2048> RenderPolygonRAM {};
@@ -3143,10 +3309,10 @@ index b780522..65df344 100644
  #endif
 \ No newline at end of file
 diff --git a/src/GPU3D_Soft.cpp b/src/GPU3D_Soft.cpp
-index 9f6e2d7..ae21031 100644
+index 9f6e2d7..1792adb 100644
 --- a/src/GPU3D_Soft.cpp
 +++ b/src/GPU3D_Soft.cpp
-@@ -17,6 +17,7 @@
+@@ -17,12 +17,18 @@
  */
  
  #include "GPU3D_Soft.h"
@@ -3154,58 +3320,548 @@ index 9f6e2d7..ae21031 100644
  
  #include <algorithm>
  #include <stdio.h>
-@@ -24,6 +25,8 @@
+ #include <string.h>
  #include "NDS.h"
  #include "GPU.h"
- 
-+extern bool rc_3d_render_skip; // ssrecomp: GPU.cpp
++#include "GPU3D_WideGpu.h"
 +
++extern bool rc_3d_render_skip; // ssrecomp: GPU.cpp
++extern bool rc_frame_hidden;   // ssrecomp: GPU.cpp
++extern bool rc_3d_line_unseen; // ssrecomp: GPU.cpp
+ 
  namespace melonDS
  {
+@@ -85,6 +91,11 @@ void SoftRenderer::SetupRenderThread(GPU& gpu)
+     {
+         StopRenderThread();
+     }
++
++    // (Whatever the render thread was drawing, its end has been taken above (or its thread has
++    // stopped): nothing is owed to RenderOutstanding.)
++    RenderOutstanding = false;
++    ThreadCopy = false;
+ }
  
-@@ -1737,9 +1740,17 @@ void SoftRenderer::RenderPolygons(const GPU& gpu, bool threaded, Polygon** polyg
+ void SoftRenderer::EnableRenderThread()
+@@ -92,6 +103,12 @@ void SoftRenderer::EnableRenderThread()
+     if (Threaded && Sema_RenderStart)
+     {
+         Platform::Semaphore_Post(Sema_RenderStart);
++        // (This is a frame the render thread draws, and its end will be taken by VCount144 or by
++        // RenderFrame. It is drawn from the list as it stands, like any picture after a reset or
++        // a savestate load, so a flush still waits for it: once, when fast forward begins on a
++        // picture that was already in flight.)
++        RenderOutstanding = true;
++        ThreadCopy = false;
+     }
+ }
+ 
+@@ -138,6 +155,24 @@ void SoftRenderer::SetThreaded(bool threaded, GPU& gpu) noexcept
+     }
+ }
+ 
++// ssrecomp: the registers and tables the picture about to be drawn is rasterised with, copied out
++// of GPU3D. GPU3D::VBlank writes those on every frame (the set RenderRegistersChange lists); the
++// picture reads this copy instead, so nothing VBlank writes while it is drawn reaches it: not a
++// flush's bank swap, not a register the game changed on a fast-forward frame before the one shown.
++void SoftRenderer::TakeRenderRegs(const GPU3D& d)
++{
++    Regs.RenderDispCnt = d.RenderDispCnt;
++    Regs.RenderAlphaRef = d.RenderAlphaRef;
++    memcpy(Regs.RenderToonTable, d.RenderToonTable, sizeof(Regs.RenderToonTable));
++    memcpy(Regs.RenderEdgeTable, d.RenderEdgeTable, sizeof(Regs.RenderEdgeTable));
++    Regs.RenderFogColor = d.RenderFogColor;
++    Regs.RenderFogOffset = d.RenderFogOffset;
++    Regs.RenderFogShift = d.RenderFogShift;
++    memcpy(Regs.RenderFogDensityTable, d.RenderFogDensityTable, sizeof(Regs.RenderFogDensityTable));
++    Regs.RenderClearAttr1 = d.RenderClearAttr1;
++    Regs.RenderClearAttr2 = d.RenderClearAttr2;
++}
++
+ void SoftRenderer::TextureLookup(const GPU& gpu, u32 texparam, u32 texpal, s16 s, s16 t, u16* color, u8* alpha) const
+ {
+     u32 vramaddr = (texparam & 0xFFFF) << 3;
+@@ -421,7 +456,7 @@ bool DepthTest_LessThan_FrontFacing(s32 dstz, s32 z, u32 dstattr)
+     return false;
+ }
+ 
+-u32 SoftRenderer::AlphaBlend(const GPU3D& gpu3d, u32 srccolor, u32 dstcolor, u32 alpha) const noexcept
++u32 SoftRenderer::AlphaBlend(const RenderRegs& gpu3d, u32 srccolor, u32 dstcolor, u32 alpha) const noexcept
+ {
+     u32 dstalpha = dstcolor >> 24;
+ 
+@@ -461,7 +496,7 @@ u32 SoftRenderer::RenderPixel(const GPU& gpu, const Polygon* polygon, u8 vr, u8
+ 
+     if (blendmode == 2)
+     {
+-        if (gpu.GPU3D.RenderDispCnt & (1<<1))
++        if (Regs.RenderDispCnt & (1<<1))
+         {
+             // highlight mode: color is calculated normally
+             // except all vertex color components are set
+@@ -475,7 +510,7 @@ u32 SoftRenderer::RenderPixel(const GPU& gpu, const Polygon* polygon, u8 vr, u8
+         {
+             // toon mode: vertex color is replaced by toon color
+ 
+-            u16 tooncolor = gpu.GPU3D.RenderToonTable[vr >> 1];
++            u16 tooncolor = Regs.RenderToonTable[vr >> 1];
+ 
+             vr = (tooncolor << 1) & 0x3E; if (vr) vr++;
+             vg = (tooncolor >> 4) & 0x3E; if (vg) vg++;
+@@ -483,7 +518,7 @@ u32 SoftRenderer::RenderPixel(const GPU& gpu, const Polygon* polygon, u8 vr, u8
+         }
+     }
+ 
+-    if ((gpu.GPU3D.RenderDispCnt & (1<<0)) && (((polygon->TexParam >> 26) & 0x7) != 0))
++    if ((Regs.RenderDispCnt & (1<<0)) && (((polygon->TexParam >> 26) & 0x7) != 0))
+     {
+         u8 tr, tg, tb;
+ 
+@@ -536,9 +571,9 @@ u32 SoftRenderer::RenderPixel(const GPU& gpu, const Polygon* polygon, u8 vr, u8
+         a = polyalpha;
+     }
+ 
+-    if ((blendmode == 2) && (gpu.GPU3D.RenderDispCnt & (1<<1)))
++    if ((blendmode == 2) && (Regs.RenderDispCnt & (1<<1)))
+     {
+-        u16 tooncolor = gpu.GPU3D.RenderToonTable[vr >> 1];
++        u16 tooncolor = Regs.RenderToonTable[vr >> 1];
+ 
+         vr = (tooncolor << 1) & 0x3E; if (vr) vr++;
+         vg = (tooncolor >> 4) & 0x3E; if (vg) vg++;
+@@ -559,7 +594,7 @@ u32 SoftRenderer::RenderPixel(const GPU& gpu, const Polygon* polygon, u8 vr, u8
+     return r | (g << 8) | (b << 16) | (a << 24);
+ }
+ 
+-void SoftRenderer::PlotTranslucentPixel(const GPU3D& gpu3d, u32 pixeladdr, u32 color, u32 z, u32 polyattr, u32 shadow)
++void SoftRenderer::PlotTranslucentPixel(const RenderRegs& gpu3d, u32 pixeladdr, u32 color, u32 z, u32 polyattr, u32 shadow)
+ {
+     u32 dstattr = AttrBuffer[pixeladdr];
+     u32 attr = (polyattr & 0xE0F0) | ((polyattr >> 8) & 0xFF0000) | (1<<22) | (dstattr & 0xFF001F0F);
+@@ -705,7 +740,7 @@ void SoftRenderer::SetupPolygon(SoftRenderer::RendererPolygon* rp, Polygon* poly
+     }
+ }
+ 
+-void SoftRenderer::RenderShadowMaskScanline(const GPU3D& gpu3d, RendererPolygon* rp, s32 y)
++void SoftRenderer::RenderShadowMaskScanline(const RenderRegs& gpu3d, RendererPolygon* rp, s32 y)
+ {
+     Polygon* polygon = rp->PolyData;
+ 
+@@ -1017,7 +1052,7 @@ void SoftRenderer::RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s3
+         // edges are always filled if antialiasing/edgemarking are enabled,
+         // if the pixels are translucent and alpha blending is enabled, or if the polygon is wireframe
+         // checkme: do swapped line polygons exist?
+-        if ((gpu.GPU3D.RenderDispCnt & ((1<<4)|(1<<5))) || ((polyalpha < 31) && (gpu.GPU3D.RenderDispCnt & (1<<3))) || wireframe)
++        if ((Regs.RenderDispCnt & ((1<<4)|(1<<5))) || ((polyalpha < 31) && (Regs.RenderDispCnt & (1<<3))) || wireframe)
+         {
+             l_filledge = true;
+             r_filledge = true;
+@@ -1052,7 +1087,7 @@ void SoftRenderer::RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s3
+         // * edges are filled if both sides are identical and fully overlapping
+         // edges are always filled if antialiasing/edgemarking are enabled,
+         // if the pixels are translucent and alpha blending is enabled, or if the polygon is wireframe
+-        if ((gpu.GPU3D.RenderDispCnt & ((1<<4)|(1<<5))) || ((polyalpha < 31) && (gpu.GPU3D.RenderDispCnt & (1<<3))) || wireframe)
++        if ((Regs.RenderDispCnt & ((1<<4)|(1<<5))) || ((polyalpha < 31) && (Regs.RenderDispCnt & (1<<3))) || wireframe)
+         {
+             l_filledge = true;
+             r_filledge = true;
+@@ -1155,13 +1190,13 @@ void SoftRenderer::RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s3
+         u8 alpha = color >> 24;
+ 
+         // alpha test
+-        if (alpha <= gpu.GPU3D.RenderAlphaRef) continue;
++        if (alpha <= Regs.RenderAlphaRef) continue;
+ 
+         if (alpha == 31)
+         {
+             u32 attr = polyattr | edge;
+ 
+-            if (gpu.GPU3D.RenderDispCnt & (1<<4))
++            if (Regs.RenderDispCnt & (1<<4))
+             {
+                 // anti-aliasing: all edges are rendered
+ 
+@@ -1191,11 +1226,11 @@ void SoftRenderer::RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s3
+         else
+         {
+             if (!(polygon->Attr & (1<<11))) z = -1;
+-            PlotTranslucentPixel(gpu.GPU3D, pixeladdr, color, z, polyattr, polygon->IsShadow);
++            PlotTranslucentPixel(Regs, pixeladdr, color, z, polyattr, polygon->IsShadow);
+ 
+             // blend with bottom pixel too, if needed
+             if ((dstattr & 0xF) && (pixeladdr < BufferSize))
+-                PlotTranslucentPixel(gpu.GPU3D, pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
++                PlotTranslucentPixel(Regs, pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
+         }
+     }
+ 
+@@ -1251,13 +1286,13 @@ void SoftRenderer::RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s3
+         u8 alpha = color >> 24;
+ 
+         // alpha test
+-        if (alpha <= gpu.GPU3D.RenderAlphaRef) continue;
++        if (alpha <= Regs.RenderAlphaRef) continue;
+ 
+         if (alpha == 31)
+         {
+             u32 attr = polyattr | edge;
+ 
+-            if ((gpu.GPU3D.RenderDispCnt & (1<<4)) && (attr & 0xF))
++            if ((Regs.RenderDispCnt & (1<<4)) && (attr & 0xF))
+             {
+                 // anti-aliasing: all edges are rendered
+ 
+@@ -1280,11 +1315,11 @@ void SoftRenderer::RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s3
+         else
+         {
+             if (!(polygon->Attr & (1<<11))) z = -1;
+-            PlotTranslucentPixel(gpu.GPU3D, pixeladdr, color, z, polyattr, polygon->IsShadow);
++            PlotTranslucentPixel(Regs, pixeladdr, color, z, polyattr, polygon->IsShadow);
+ 
+             // blend with bottom pixel too, if needed
+             if ((dstattr & 0xF) && (pixeladdr < BufferSize))
+-                PlotTranslucentPixel(gpu.GPU3D, pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
++                PlotTranslucentPixel(Regs, pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
+         }
+     }
+ 
+@@ -1343,13 +1378,13 @@ void SoftRenderer::RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s3
+         u8 alpha = color >> 24;
+ 
+         // alpha test
+-        if (alpha <= gpu.GPU3D.RenderAlphaRef) continue;
++        if (alpha <= Regs.RenderAlphaRef) continue;
+ 
+         if (alpha == 31)
+         {
+             u32 attr = polyattr | edge;
+ 
+-            if (gpu.GPU3D.RenderDispCnt & (1<<4))
++            if (Regs.RenderDispCnt & (1<<4))
+             {
+                 // anti-aliasing: all edges are rendered
+ 
+@@ -1379,11 +1414,11 @@ void SoftRenderer::RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s3
+         else
+         {
+             if (!(polygon->Attr & (1<<11))) z = -1;
+-            PlotTranslucentPixel(gpu.GPU3D, pixeladdr, color, z, polyattr, polygon->IsShadow);
++            PlotTranslucentPixel(Regs, pixeladdr, color, z, polyattr, polygon->IsShadow);
+ 
+             // blend with bottom pixel too, if needed
+             if ((dstattr & 0xF) && (pixeladdr < BufferSize))
+-                PlotTranslucentPixel(gpu.GPU3D, pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
++                PlotTranslucentPixel(Regs, pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
+         }
+     }
+ 
+@@ -1401,14 +1436,14 @@ void SoftRenderer::RenderScanline(const GPU& gpu, s32 y, int npolys)
+         if (y >= polygon->YTop && (y < polygon->YBottom || (y == polygon->YTop && polygon->YBottom == polygon->YTop)))
+         {
+             if (polygon->IsShadowMask)
+-                RenderShadowMaskScanline(gpu.GPU3D, rp, y);
++                RenderShadowMaskScanline(Regs, rp, y);
+             else
+                 RenderPolygonScanline(gpu, rp, y);
+         }
+     }
+ }
+ 
+-u32 SoftRenderer::CalculateFogDensity(const GPU3D& gpu3d, u32 pixeladdr) const
++u32 SoftRenderer::CalculateFogDensity(const RenderRegs& gpu3d, u32 pixeladdr) const
+ {
+     u32 z = DepthBuffer[pixeladdr];
+     u32 densityid, densityfrac;
+@@ -1447,7 +1482,7 @@ u32 SoftRenderer::CalculateFogDensity(const GPU3D& gpu3d, u32 pixeladdr) const
+     return density;
+ }
+ 
+-void SoftRenderer::ScanlineFinalPass(const GPU3D& gpu3d, s32 y)
++void SoftRenderer::ScanlineFinalPass(const RenderRegs& gpu3d, s32 y)
+ {
+     // to consider:
+     // clearing all polygon fog flags if the master flag isn't set?
+@@ -1619,8 +1654,8 @@ void SoftRenderer::ScanlineFinalPass(const GPU3D& gpu3d, s32 y)
+ 
+ void SoftRenderer::ClearBuffers(const GPU& gpu)
+ {
+-    u32 clearz = ((gpu.GPU3D.RenderClearAttr2 & 0x7FFF) * 0x200) + 0x1FF;
+-    u32 polyid = gpu.GPU3D.RenderClearAttr1 & 0x3F000000; // this sets the opaque polygonID
++    u32 clearz = ((Regs.RenderClearAttr2 & 0x7FFF) * 0x200) + 0x1FF;
++    u32 polyid = Regs.RenderClearAttr1 & 0x3F000000; // this sets the opaque polygonID
+ 
+     // fill screen borders for edge marking
+ 
+@@ -1650,10 +1685,10 @@ void SoftRenderer::ClearBuffers(const GPU& gpu)
+ 
+     // clear the screen
+ 
+-    if (gpu.GPU3D.RenderDispCnt & (1<<14))
++    if (Regs.RenderDispCnt & (1<<14))
+     {
+-        u8 xoff = (gpu.GPU3D.RenderClearAttr2 >> 16) & 0xFF;
+-        u8 yoff = (gpu.GPU3D.RenderClearAttr2 >> 24) & 0xFF;
++        u8 xoff = (Regs.RenderClearAttr2 >> 16) & 0xFF;
++        u8 yoff = (Regs.RenderClearAttr2 >> 24) & 0xFF;
+ 
+         for (int y = 0; y < ScanlineWidth*192; y+=ScanlineWidth)
+         {
+@@ -1685,13 +1720,13 @@ void SoftRenderer::ClearBuffers(const GPU& gpu)
+     else
+     {
+         // TODO: confirm color conversion
+-        u32 r = (gpu.GPU3D.RenderClearAttr1 << 1) & 0x3E; if (r) r++;
+-        u32 g = (gpu.GPU3D.RenderClearAttr1 >> 4) & 0x3E; if (g) g++;
+-        u32 b = (gpu.GPU3D.RenderClearAttr1 >> 9) & 0x3E; if (b) b++;
+-        u32 a = (gpu.GPU3D.RenderClearAttr1 >> 16) & 0x1F;
++        u32 r = (Regs.RenderClearAttr1 << 1) & 0x3E; if (r) r++;
++        u32 g = (Regs.RenderClearAttr1 >> 4) & 0x3E; if (g) g++;
++        u32 b = (Regs.RenderClearAttr1 >> 9) & 0x3E; if (b) b++;
++        u32 a = (Regs.RenderClearAttr1 >> 16) & 0x1F;
+         u32 color = r | (g << 8) | (b << 16) | (a << 24);
+ 
+-        polyid |= (gpu.GPU3D.RenderClearAttr1 & 0x8000);
++        polyid |= (Regs.RenderClearAttr1 & 0x8000);
+ 
+         for (int y = 0; y < ScanlineWidth*192; y+=ScanlineWidth)
+         {
+@@ -1720,40 +1755,232 @@ void SoftRenderer::RenderPolygons(const GPU& gpu, bool threaded, Polygon** polyg
+     for (s32 y = 1; y < 192; y++)
+     {
+         RenderScanline(gpu, y, j);
+-        ScanlineFinalPass(gpu.GPU3D, y-1);
++        ScanlineFinalPass(Regs, y-1);
+ 
+         if (threaded)
+             // Notify the main thread that we're done with a scanline.
+             Platform::Semaphore_Post(Sema_ScanlineCount);
+     }
+ 
+-    ScanlineFinalPass(gpu.GPU3D, 191);
++    ScanlineFinalPass(Regs, 191);
+ 
+     if (threaded)
+         // If this renderer is threaded, notify the main thread that we're done with the frame.
+         Platform::Semaphore_Post(Sema_ScanlineCount);
+ }
+ 
++// ssrecomp: this frame's 3D lines are taken and thrown away (fast forward's hidden frame, as
++// GPU.cpp's skip2D decides it and sets rc_3d_line_unseen around the GetLine that drops them).
++static bool FrameSkips2D(const GPU& gpu)
++{
++    return rc_frame_hidden && !(gpu.GPU2D_A.CaptureCnt & (1u << 31)) && ((gpu.GPU2D_A.DispCnt >> 16) & 3) != 3;
++}
++
++// ssrecomp: whether this frame's VBlank is about to put a value into what the render thread draws
++// with that is not the one it has. GPU3D::VBlank copies these out of the live registers on every
++// frame, not only when the game flushed a list, and the thread reads the copies as it rasterises.
++// When they all match, the copy writes back what the thread already sees, in whichever order the
++// two threads reach it.
++static bool RenderRegistersChange(const GPU3D& d)
++{
++    return d.RenderDispCnt != d.DispCnt
++        || d.RenderAlphaRef != d.AlphaRef
++        || d.RenderClearAttr1 != d.ClearAttr1
++        || d.RenderClearAttr2 != d.ClearAttr2
++        || d.RenderFogColor != d.FogColor
++        || d.RenderFogOffset != d.FogOffset * 0x200
++        || memcmp(d.RenderEdgeTable, d.EdgeTable, sizeof(d.RenderEdgeTable)) != 0
++        || memcmp(d.RenderToonTable, d.ToonTable, sizeof(d.RenderToonTable)) != 0
++        || d.RenderFogDensityTable[0] != d.FogDensityTable[0]
++        || memcmp(d.RenderFogDensityTable + 1, d.FogDensityTable, sizeof(d.FogDensityTable)) != 0
++        || d.RenderFogDensityTable[33] != d.FogDensityTable[31];
++}
++
++// ssrecomp: whether a VBlank DMA is armed, which GPU::VCount144 starts between the call above and
++// GPU3D::VBlank, and which can therefore put a new value in one of those registers after
++// RenderRegistersChange has looked. The modes are the ones GPU::VCount144 checks.
++static bool VBlankDmaArmed(const GPU& gpu)
++{
++    return gpu.NDS.DMAsInMode(0, 0x01) || gpu.NDS.DMAsInMode(1, 0x11);
++}
++
  void SoftRenderer::VCount144(GPU& gpu)
  {
      if (RenderThreadRunning.load(std::memory_order_relaxed) && !gpu.GPU3D.AbortFrame)
+-        Platform::Semaphore_Wait(Sema_RenderDone);
 +    {
-+        SsrWaitTimer t(SsrStats().Wait3DNs);
-         Platform::Semaphore_Wait(Sema_RenderDone);
++        // ssrecomp: the picture has to be done by now when this frame's 2D looks at its lines, and
++        // whenever this frame's VBlank is about to change what the render thread reads. The
++        // registers it rasterises with are its own copy (TakeRenderRegs), which a flush's write of
++        // the live ones cannot reach, and which only needs the wait when the values would differ
++        // from the thread's (RenderRegistersChange). The polygons and vertices are its own copy too
++        // when it draws one (ThreadCopy, HandListToThread), so a flush's bank swap cannot reach
++        // them. Otherwise the wait is left to RenderFrame, which takes the end of a picture before
++        // it starts the next one: a picture drawn at the start of fast forward's batch is then not
++        // waited for by the frames between it and the one that shows it, which run on while the
++        // render thread draws, on its own core.
++        if (RenderOutstanding && (!FrameSkips2D(gpu) || !ThreadCopy
++                || RenderRegistersChange(gpu.GPU3D) || VBlankDmaArmed(gpu)))
++        {
++            SsrWaitTimer t(SsrStats().Wait3DNs);
++            Platform::Semaphore_Wait(Sema_RenderDone);
++            RenderOutstanding = false;
++        }
 +    }
- }
- 
++}
++
 +// ssrecomp: the list the render thread draws. It is a copy, because the 60 fps mod swaps
 +// the GPU's list for one call of RenderFrame and puts it back before the thread is done.
 +static Polygon* ThreadPolygons[2048];
 +static int ThreadNumPolygons = 0;
 +
++// ssrecomp: which slot of the renderer's vertex copy a vertex of the list belongs to, or -1 for
++// one that is not in an array a list is built in. The two banks GPU3D::VertexRAM holds and the
++// in-between frame's list (GPU3D::InterpVertexRAM) are the only places a polygon's vertices point,
++// and none of them holds more than 6144 vertices.
++static int VertexSlot(const GPU3D& d, const Vertex* v)
++{
++    const uintptr_t p = (uintptr_t)v;
++    const uintptr_t banks = (uintptr_t)&d.VertexRAM[0];
++    if (p >= banks && p < banks + sizeof(d.VertexRAM))
++        return (int)((p - banks) / sizeof(Vertex));
++
++    const Vertex* interp = d.InterpVertexRAM.data();
++    if (interp)
++    {
++        const uintptr_t ip = (uintptr_t)interp;
++        if (p >= ip && p < ip + d.InterpVertexRAM.size() * sizeof(Vertex))
++            return 6144 * 2 + (int)((p - ip) / sizeof(Vertex));
++    }
++
++    return -1;
++}
++
++// ssrecomp: gives the render thread the list of the picture it is about to draw, and says whether
++// it is a copy of the game's memory. A picture started in fast forward (rc_frame_hidden or
++// rc_3d_render_skip: both false at 1x and in ffFull) outlives the flushes of the frames that run
++// while it is drawn: the bank GPU3D::VBlank then swaps is the one the game's next geometry goes
++// into, and two flushes on bring it back to the polygons and vertices being drawn. So the polygons
++// of the list and the vertices they point to are copied, each vertex once, and the thread reads
++// only those (with the registers TakeRenderRegs keeps): what the game writes while it draws
++// cannot reach the picture, and no flush has to wait for it.
++bool SoftRenderer::HandListToThread(const GPU3D& gpu3d)
++{
++    const u32 npolys = gpu3d.RenderNumPolygons;
++    ThreadNumPolygons = (int)npolys;
++
++    if ((rc_frame_hidden || rc_3d_render_skip) && npolys <= 2048)
++    {
++        memset(CopyVertexIndex, 0xFF, sizeof(CopyVertexIndex));
++        int nverts = 0;
++        u32 i;
++        for (i = 0; i < npolys; i++)
++        {
++            const Polygon* src = gpu3d.RenderPolygonRAM[i];
++            Polygon* dst = &CopyPolygons[i];
++            *dst = *src;
++            ThreadPolygons[i] = dst;
++
++            const u32 nv = dst->NumVertices < 10 ? dst->NumVertices : 10;
++            u32 v;
++            for (v = 0; v < nv; v++)
++            {
++                const Vertex* srcv = src->Vertices[v];
++                const int slot = VertexSlot(gpu3d, srcv);
++                if (slot >= 0 && CopyVertexIndex[slot] != 0xFFFF)
++                {
++                    dst->Vertices[v] = &CopyVertices[CopyVertexIndex[slot]];
++                    continue;
++                }
++                if (nverts >= NumCopyVertices) break;
++                CopyVertices[nverts] = *srcv;
++                if (slot >= 0) CopyVertexIndex[slot] = (u16)nverts;
++                dst->Vertices[v] = &CopyVertices[nverts++];
++            }
++            if (v < nv) break; // (no room left: the list cannot be copied, it is waited for)
++        }
++
++        if (i == npolys) return true;
++    }
++
++    // (Not copied: the list as the game left it, and a flush has to be waited for.)
++    memcpy(ThreadPolygons, &gpu3d.RenderPolygonRAM[0], npolys * sizeof(Polygon*));
++    return false;
+ }
+ 
  void SoftRenderer::RenderFrame(GPU& gpu)
  {
++    // ssrecomp: a picture nobody will see (rc_3d_render_skip) is not drawn: the last one stays,
++    // as for a frame identical to the last. Not while the game captures the picture or shows
++    // main memory, which reads it. The next picture that is drawn is then drawn in full,
++    // identical to the skipped one or not.
++    static const SoftRenderer* skipped = nullptr; // (whose last picture was not drawn)
++    const bool skip = rc_3d_render_skip && !(gpu.GPU2D_A.CaptureCnt & (1u << 31)) && ((gpu.GPU2D_A.DispCnt >> 16) & 3) != 3;
++
++    if (RenderOutstanding)
++    {
++        // ssrecomp: the picture started before this frame is still being drawn (VCount144 left
++        // its wait to here, a hidden frame of fast forward).
++        if (!skip)
++        {
++            // (This frame's picture is drawn, in full, from the buffers the one before is drawn
++            // into: wait for it here, as VCount144 would have.)
++            SsrWaitTimer t(SsrStats().Wait3DNs);
++            Platform::Semaphore_Wait(Sema_RenderDone);
++        }
++        else if (!Platform::Semaphore_TryWait(Sema_RenderDone, 0))
++        {
++            // (Nothing to draw and nothing to change: it is left to finish while this frame runs
++            // on. VCount144 has seen that this frame's VBlank writes no new value into the
++            // registers the thread draws with, that no VBlank DMA is armed, and that whatever 3D
++            // it flushed lands in the bank the thread is not drawing from (ThreadCopy); and its
++            // texture memory is not brought up to date here.)
++            skipped = this;
++            return;
++        }
++        RenderOutstanding = false;
++    }
++
++    // ssrecomp: the registers and tables this picture is rasterised with, its own copy: the thread
++    // is idle here (its end was just taken, or it was never started), and the copy is what a VBlank
++    // during the draw cannot reach.
++    TakeRenderRegs(gpu.GPU3D);
++
      auto textureDirty = gpu.VRAMDirty_Texture.DeriveState(gpu.VRAMMap_Texture, gpu);
-@@ -1749,9 +1760,23 @@ void SoftRenderer::RenderFrame(GPU& gpu)
+     auto texPalDirty = gpu.VRAMDirty_TexPal.DeriveState(gpu.VRAMMap_TexPal, gpu);
+ 
+     bool textureChanged = gpu.MakeVRAMFlat_TextureCoherent(textureDirty);
      bool texPalChanged = gpu.MakeVRAMFlat_TexPalCoherent(texPalDirty);
++    {
++        // ssrecomp: the texture memory's versions, for the widescreen world's decoded textures
++        // on the graphics chip (GPU3D_WideGpu.h, WideGpuAtlas), as WideGpuDSRenderer keeps them.
++        static u64 version = 0;
++        if (textureChanged || texPalChanged || !version)
++        {
++            version++;
++            WideGpuNoteChanges(version, textureDirty.Data, texPalDirty.Data);
++        }
++        WideGpuTexVersion = version;
++    }
  
      FrameIdentical = !(textureChanged || texPalChanged) && gpu.GPU3D.RenderFrameIdentical;
-+    {
-+        // ssrecomp: a picture nobody will see (rc_3d_render_skip) is not drawn: the last one stays,
-+        // as for a frame identical to the last. Not while the game captures the picture or shows
-+        // main memory, which reads it. The next picture that is drawn is then drawn in full,
-+        // identical to the skipped one or not.
-+        static const SoftRenderer* skipped = nullptr; // (whose last picture was not drawn)
-+        const bool skip = rc_3d_render_skip && !(gpu.GPU2D_A.CaptureCnt & (1u << 31)) && ((gpu.GPU2D_A.DispCnt >> 16) & 3) != 3;
-+        if (skip) FrameIdentical = true;
-+        else if (skipped == this) FrameIdentical = false;
-+        if (skip) skipped = this;
-+        else if (skipped == this) skipped = nullptr;
-+    }
++    if (skip) FrameIdentical = true;
++    else if (skipped == this) FrameIdentical = false;
++    if (skip) skipped = this;
++    else if (skipped == this) skipped = nullptr;
  
      if (RenderThreadRunning.load(std::memory_order_relaxed))
      {
-+        ThreadNumPolygons = (int)gpu.GPU3D.RenderNumPolygons;
-+        memcpy(ThreadPolygons, &gpu.GPU3D.RenderPolygonRAM[0], ThreadNumPolygons * sizeof(Polygon*));
++        // Reused pictures have no work for the rasterizer. In fast forward this is
++        // most hidden frames: avoid copying their polygon lists and waking a thread
++        // only to post 192 scanline permits. The preceding render was joined above.
++        if (FrameIdentical) return;
++        ThreadCopy = HandListToThread(gpu.GPU3D);
++        // ssrecomp: the lines of the frame before are all taken or none are looked at (a hidden
++        // frame of fast forward); what is left of its count is not this frame's.
++        Platform::Semaphore_Reset(Sema_ScanlineCount);
          // "Render thread, you're up! Get moving."
          Platform::Semaphore_Post(Sema_RenderStart);
++        RenderOutstanding = true;
      }
-@@ -1783,6 +1808,7 @@ void SoftRenderer::RenderThreadFunc(GPU& gpu)
+     else if (!FrameIdentical)
+     {
+@@ -1783,6 +2010,7 @@ void SoftRenderer::RenderThreadFunc(GPU& gpu)
          // the ensuing race conditions may cause a crash
          // (since some of the GPU state includes pointers).
          RenderThreadRendering = true;
@@ -3213,7 +3869,7 @@ index 9f6e2d7..ae21031 100644
          if (FrameIdentical)
          { // If no rendering is needed, just say we're done.
              Platform::Semaphore_Post(Sema_ScanlineCount, 192);
-@@ -1790,7 +1816,7 @@ void SoftRenderer::RenderThreadFunc(GPU& gpu)
+@@ -1790,7 +2018,7 @@ void SoftRenderer::RenderThreadFunc(GPU& gpu)
          else
          {
              ClearBuffers(gpu);
@@ -3222,10 +3878,16 @@ index 9f6e2d7..ae21031 100644
          }
  
          // Tell the main thread that we're done rendering
-@@ -1806,10 +1832,13 @@ u32* SoftRenderer::GetLine(int line)
+@@ -1805,11 +2033,18 @@ u32* SoftRenderer::GetLine(int line)
+ {
      if (RenderThreadRunning.load(std::memory_order_relaxed))
      {
-         if (line < 192)
+-        if (line < 192)
++        // ssrecomp: a line nobody looks at (rc_3d_line_unseen: a hidden frame of fast forward takes
++        // the lines to keep the render thread's frames counted, and throws them away) is not waited
++        // for. The picture it belongs to is drawn while the frame runs on (RenderFrame), and what is
++        // left of its count is thrown away with the next frame's start (Sema_ScanlineCount).
++        if (line < 192 && !rc_3d_line_unseen && RenderOutstanding)
 +        {
              // We need a scanline, so let's wait for the render thread to finish it.
              // (both threads process scanlines from top-to-bottom,
@@ -3237,19 +3899,92 @@ index 9f6e2d7..ae21031 100644
  
      return &ColorBuffer[(line * ScanlineWidth) + FirstPixelOffset];
 diff --git a/src/GPU3D_Soft.h b/src/GPU3D_Soft.h
-index a201c6a..0cbc750 100644
+index a201c6a..05c385d 100644
 --- a/src/GPU3D_Soft.h
 +++ b/src/GPU3D_Soft.h
-@@ -46,6 +46,7 @@ public:
+@@ -46,6 +46,27 @@ public:
      void StopRenderThread();
  private:
      friend void GPU3D::DoSavestate(Savestate* file) noexcept;
 +    friend struct WideAccess; // ssrecomp: the widescreen renderer shares pixel shading
++
++    // ssrecomp: the Render* registers and tables of GPU3D -- the values the 3D picture is
++    // rasterised with -- in the same names, copied when a picture is started (TakeRenderRegs).
++    // GPU3D::VBlank writes the live ones on every frame; the picture reads these, so a frame that
++    // runs while it is drawn cannot change the values halfway down it.
++    struct RenderRegs
++    {
++        u32 RenderDispCnt;
++        u8 RenderAlphaRef;
++        u16 RenderToonTable[32];
++        u16 RenderEdgeTable[8];
++        u32 RenderFogColor;
++        u32 RenderFogOffset;
++        u32 RenderFogShift;
++        u8 RenderFogDensityTable[34];
++        u32 RenderClearAttr1;
++        u32 RenderClearAttr2;
++    };
++    RenderRegs Regs;
++    void TakeRenderRegs(const GPU3D& gpu3d);
      // Notes on the interpolator:
      //
      // This is a theory on how the DS hardware interpolates values. It matches hardware output
+@@ -423,7 +444,7 @@ private:
+         s32 ycoverage, ycov_incr;
+     };
+ 
+-    u32 AlphaBlend(const GPU3D& gpu3d, u32 srccolor, u32 dstcolor, u32 alpha) const noexcept;
++    u32 AlphaBlend(const RenderRegs& gpu3d, u32 srccolor, u32 dstcolor, u32 alpha) const noexcept;
+ 
+     struct RendererPolygon
+     {
+@@ -440,15 +461,15 @@ private:
+     RendererPolygon PolygonList[2048];
+     void TextureLookup(const GPU& gpu, u32 texparam, u32 texpal, s16 s, s16 t, u16* color, u8* alpha) const;
+     u32 RenderPixel(const GPU& gpu, const Polygon* polygon, u8 vr, u8 vg, u8 vb, s16 s, s16 t) const;
+-    void PlotTranslucentPixel(const GPU3D& gpu3d, u32 pixeladdr, u32 color, u32 z, u32 polyattr, u32 shadow);
++    void PlotTranslucentPixel(const RenderRegs& gpu3d, u32 pixeladdr, u32 color, u32 z, u32 polyattr, u32 shadow);
+     void SetupPolygonLeftEdge(RendererPolygon* rp, s32 y) const;
+     void SetupPolygonRightEdge(RendererPolygon* rp, s32 y) const;
+     void SetupPolygon(RendererPolygon* rp, Polygon* polygon) const;
+-    void RenderShadowMaskScanline(const GPU3D& gpu3d, RendererPolygon* rp, s32 y);
++    void RenderShadowMaskScanline(const RenderRegs& gpu3d, RendererPolygon* rp, s32 y);
+     void RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s32 y);
+     void RenderScanline(const GPU& gpu, s32 y, int npolys);
+-    u32 CalculateFogDensity(const GPU3D& gpu3d, u32 pixeladdr) const;
+-    void ScanlineFinalPass(const GPU3D& gpu3d, s32 y);
++    u32 CalculateFogDensity(const RenderRegs& gpu3d, u32 pixeladdr) const;
++    void ScanlineFinalPass(const RenderRegs& gpu3d, s32 y);
+     void ClearBuffers(const GPU& gpu);
+     void RenderPolygons(const GPU& gpu, bool threaded, Polygon** polygons, int npolys);
+ 
+@@ -492,6 +513,23 @@ private:
+     std::atomic_bool RenderThreadRunning;
+     std::atomic_bool RenderThreadRendering;
+ 
++    // ssrecomp: a frame has been handed to the render thread and its end (Sema_RenderDone) has
++    // not been taken yet. Read and written by the emulation thread only.
++    bool RenderOutstanding = false;
++
++    // ssrecomp: the list a picture is drawn from while fast forward's hidden frames run, copied
++    // out of the DS's polygon and vertex memory (HandListToThread). One of those frames can flush
++    // a new list, and GPU3D::VBlank then swaps the banks: the game's next geometry lands in the
++    // bank the picture is drawn from. The copy is what that cannot reach. ThreadCopy says the
++    // picture handed to the thread is the copy; emulation thread only, like RenderOutstanding.
++    static constexpr int NumCopyVertices = 6144; // (the DS's own limit for one list)
++    static constexpr int NumVertexSlots = 6144 * 3; // (two banks, and the in-between frame's)
++    Polygon CopyPolygons[2048];
++    Vertex CopyVertices[NumCopyVertices];
++    u16 CopyVertexIndex[NumVertexSlots];
++    bool ThreadCopy = false;
++    bool HandListToThread(const GPU3D& gpu3d);
++
+     // Used by the main thread to tell the render thread to start rendering a frame
+     Platform::Semaphore* Sema_RenderStart;
+ 
 diff --git a/src/NDS.cpp b/src/NDS.cpp
-index f45051e..282b275 100644
+index f45051e..65bc8c7 100644
 --- a/src/NDS.cpp
 +++ b/src/NDS.cpp
 @@ -49,7 +49,11 @@ namespace melonDS
@@ -3265,7 +4000,24 @@ index f45051e..282b275 100644
  const s32 kIterationCycleMargin = 8;
  
  // timing notes
-@@ -452,7 +456,7 @@ void NDS::Reset()
+@@ -74,7 +78,7 @@ const s32 kIterationCycleMargin = 8;
+ //
+ // timings for GBA slot and wifi are set up at runtime
+ 
+-thread_local NDS* NDS::Current = nullptr;
++NDS* NDS::Current = nullptr; // (ssrecomp: see NDS.h)
+ 
+ NDS::NDS() noexcept :
+     NDS(
+@@ -218,6 +222,7 @@ void NDS::SetJITArgs(std::optional<JITArgs> args) noexcept
+     if (args)
+     { // If we want to turn the JIT on...
+         JIT.SetJITArgs(*args);
++        if (!EnableJIT) JIT.Reset(); // (states loaded while it was off left its tables as they were)
+     }
+     else if (args.has_value() != EnableJIT)
+     { // Else if we want to turn the JIT off, and it wasn't already off...
+@@ -452,7 +457,7 @@ void NDS::Reset()
      else
      {
          ARM9ClockShift = 1;
@@ -3274,7 +4026,7 @@ index f45051e..282b275 100644
      }
      // has to be called before InitTimings
      // otherwise some PU settings are completely
-@@ -466,6 +470,8 @@ void NDS::Reset()
+@@ -466,6 +471,8 @@ void NDS::Reset()
      InitTimings();
  
      memset(MainRAM, 0, MainRAMMask + 1);
@@ -3283,7 +4035,16 @@ index f45051e..282b275 100644
      memset(SharedWRAM, 0, 0x8000);
      memset(ARM7WRAM, 0, 0x10000);
  
-@@ -755,6 +761,8 @@ bool NDS::DoSavestate(Savestate* file)
+@@ -643,7 +650,7 @@ bool NDS::DoSavestate(Savestate* file)
+         }
+     }
+ 
+-    file->VarArray(MainRAM, MainRAMMaxSize);
++    if (!file->MainRAMApart) file->VarArray(MainRAM, MainRAMMaxSize); // (ssrecomp: see Savestate)
+     file->VarArray(SharedWRAM, SharedWRAMSize);
+     file->VarArray(ARM7WRAM, ARM7WRAMSize);
+ 
+@@ -755,13 +762,16 @@ bool NDS::DoSavestate(Savestate* file)
  
      if (!file->Saving)
      {
@@ -3292,7 +4053,16 @@ index f45051e..282b275 100644
          GPU.SetPowerCnt(PowerControl9);
  
          SPU.SetPowerCnt(PowerControl7 & 0x0001);
-@@ -2763,8 +2771,70 @@ bool NDS::ARM7GetMemRegion(u32 addr, bool write, MemRegion* region)
+         Wifi.SetPowerCnt(PowerControl7 & 0x0002);
+ 
+ #ifdef JIT_ENABLED
+-        JIT.Reset();
++        // Only reset JIT tables when JIT is enabled; non-JIT copies (e.g. FfMusic) save ~12ms.
++        if (EnableJIT) JIT.Reset();
+ #endif
+     }
+ 
+@@ -2763,8 +2773,70 @@ bool NDS::ARM7GetMemRegion(u32 addr, bool write, MemRegion* region)
      case (addr+2): return ((val) >> 16) & 0xFF; \
      case (addr+3): return (val) >> 24;
  
@@ -3363,7 +4133,7 @@ index f45051e..282b275 100644
      switch (addr)
      {
      case 0x04000130: LagFrameFlag = false; return KeyInput & 0xFF;
-@@ -2898,6 +2968,7 @@ u8 NDS::ARM9IORead8(u32 addr)
+@@ -2898,6 +2970,7 @@ u8 NDS::ARM9IORead8(u32 addr)
  
  u16 NDS::ARM9IORead16(u32 addr)
  {
@@ -3371,7 +4141,7 @@ index f45051e..282b275 100644
      switch (addr)
      {
      case 0x04000004: return GPU.DispStat[0];
-@@ -3056,6 +3127,7 @@ u16 NDS::ARM9IORead16(u32 addr)
+@@ -3056,6 +3129,7 @@ u16 NDS::ARM9IORead16(u32 addr)
  
  u32 NDS::ARM9IORead32(u32 addr)
  {
@@ -3379,7 +4149,7 @@ index f45051e..282b275 100644
      switch (addr)
      {
      case 0x04000004: return GPU.DispStat[0] | (GPU.VCount << 16);
-@@ -3099,7 +3171,11 @@ u32 NDS::ARM9IORead32(u32 addr)
+@@ -3099,7 +3173,11 @@ u32 NDS::ARM9IORead32(u32 addr)
          return 0;
      case 0x040001A4:
          if (!(ExMemCnt[0] & (1<<11)))
@@ -3392,7 +4162,15 @@ index f45051e..282b275 100644
          return 0;
  
      case 0x040001A8:
-@@ -3807,6 +3883,52 @@ u8 NDS::ARM7IORead8(u32 addr)
+@@ -3574,6 +3652,7 @@ void NDS::ARM9IOWrite32(u32 addr, u32 val)
+             else
+             {
+                 bool wasempty = IPCFIFO9.IsEmpty();
++                if (IPCSendHook) IPCSendHook(IPCSendUser, val);
+                 IPCFIFO9.Write(val);
+                 if ((IPCFIFOCnt7 & 0x0400) && wasempty)
+                     SetIRQ(1, IRQ_IPCRecv);
+@@ -3807,6 +3886,52 @@ u8 NDS::ARM7IORead8(u32 addr)
      return 0;
  }
  
@@ -3445,7 +4223,7 @@ index f45051e..282b275 100644
  u16 NDS::ARM7IORead16(u32 addr)
  {
      switch (addr)
-@@ -3883,7 +4005,12 @@ u16 NDS::ARM7IORead16(u32 addr)
+@@ -3883,7 +4008,12 @@ u16 NDS::ARM7IORead16(u32 addr)
                    (NDSCartSlot.GetROMCommand(7) << 8);
          return 0;
  
@@ -3460,13 +4238,17 @@ index f45051e..282b275 100644
  
      case 0x04000204: return ExMemCnt[1];
 diff --git a/src/NDS.h b/src/NDS.h
-index 17e656e..22df46a 100644
+index 17e656e..5f3f9ec 100644
 --- a/src/NDS.h
 +++ b/src/NDS.h
-@@ -295,6 +295,11 @@ public: // TODO: Encapsulate the rest of these members
+@@ -295,6 +295,15 @@ public: // TODO: Encapsulate the rest of these members
  
      u8* MainRAM;
      u32 MainRAMMask;
++    // (Fulldex) Called with each word the ARM9 sends through the IPC FIFO, before the ARM7 can
++    // read it: the game's sound command lists (frontend/game_music.h).
++    void (*IPCSendHook)(void* user, u32 word) = nullptr;
++    void* IPCSendUser = nullptr;
 +    // ssrecomp: 8 MB of main RAM in DS mode, as the DS's development units have, set before
 +    // Reset (Pokemon Black 2's wider map, frontend/bw2map.h). A save state remembers which it was
 +    // made with (LargeMainRAMMark), so states made with 4 MB still load as they were.
@@ -3475,6 +4257,141 @@ index 17e656e..22df46a 100644
  
      const u32 MainRAMMaxSize = 0x1000000;
  
+@@ -555,7 +564,8 @@ public:
+     NDS(NDS&&) = delete;
+     NDS& operator=(NDS&&) = delete;
+ 
+-    static thread_local NDS* Current;
++    // ssrecomp: plain static rather than thread_local so Switch JIT memory helpers avoid soft-TLS calls.
++    static NDS* Current;
+ protected:
+     explicit NDS(NDSArgs&& args, int type, void* userdata) noexcept;
+     virtual u32 GetSavestateConfig();
+diff --git a/src/NDSCart.cpp b/src/NDSCart.cpp
+index bfc07f9..1307dc6 100644
+--- a/src/NDSCart.cpp
++++ b/src/NDSCart.cpp
+@@ -17,6 +17,8 @@
+ */
+ 
+ #include <string.h>
++#include <cstdlib>
++#include <cstdio>
+ #include "NDS.h"
+ #include "DSi.h"
+ #include "NDSCart.h"
+@@ -26,6 +28,7 @@
+ #include "melonDLDI.h"
+ #include "FATStorage.h"
+ #include "Utils.h"
++#include "../../common/rom_identity.h"
+ 
+ namespace melonDS
+ {
+@@ -409,6 +412,10 @@ CartRetail::CartRetail(std::unique_ptr<u8[]>&& rom, u32 len, u32 chipid, bool ba
+         8192*1024, 16384*1024, 65536*1024
+     };
+     SRAMLength = sramlengths[savememtype];
++    // A flash save bigger than the game's own (a ROM hack's, grown by GrowSRAM): kept whole.
++    if (sram && savememtype >= 5 && savememtype <= 7 && sramlen > SRAMLength && sramlen <= 16*1024*1024 &&
++        (sramlen & (sramlen - 1)) == 0)
++        SRAMLength = sramlen;
+ 
+     if (SRAMLength)
+     { // If this cart should have any save data...
+@@ -706,8 +713,32 @@ u8 CartRetail::SRAMWrite_EEPROM(u8 val, u32 pos, bool last)
+     }
+ }
+ 
++void CartRetail::GrowSRAM(u32 addr)
++{
++    if (!GrowSave || !SRAM || addr < SRAMLength || addr >= 16*1024*1024) return;
++    u32 len = SRAMLength;
++    while (len <= addr) len <<= 1;
++    auto bigger = std::make_unique<u8[]>(len);
++    memset(bigger.get(), 0xFF, len);
++    memcpy(bigger.get(), SRAM.get(), SRAMLength);
++    Log(LogLevel::Info, "save memory: the game uses %u bytes, not %u: made bigger\n", len, SRAMLength);
++    SRAM = std::move(bigger);
++    SRAMLength = len;
++    Platform::WriteNDSSave(SRAM.get(), SRAMLength, 0, SRAMLength, UserData);
++}
++
+ u8 CartRetail::SRAMWrite_FLASH(u8 val, u32 pos, bool last)
+ {
++    if (pos == 3)
++    {
++        // (the address is complete: 3 bytes after the command)
++        const u32 addr = ((SRAMAddr << 8) | val) & 0xFFFFFF;
++        // SSR_SAVE_TRACE=1: every flash command with its address (diagnostics for hacks' saves)
++        static const bool trace = getenv("SSR_SAVE_TRACE") != nullptr;
++        if (trace) fprintf(stderr, "[flash] cmd %02X addr %06X (save %u bytes)\n", SRAMCmd, addr, SRAMLength);
++        GrowSRAM(addr | 0xFFFF); // (a sector erase covers 64 KB)
++    }
++
+     switch (SRAMCmd)
+     {
+     case 0x05: // read status register
+@@ -1105,6 +1136,8 @@ CartRetailIR::CartRetailIR(
+     CartRetail(std::move(rom), len, chipid, badDSiDump, romparams, std::move(sram), sramlen, userdata, CartType::RetailIR),
+     IRVersion(irversion)
+ {
++    // (Pokémon's carts: their ROM hacks may use a bigger save, see GrowSRAM)
++    GrowSave = SRAMType == 3;
+ }
+ 
+ CartRetailIR::~CartRetailIR() = default;
+@@ -1644,6 +1677,18 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
+             romparams.SaveMemType = 2; // assume EEPROM 64k (TODO FIXME)
+     }
+ 
++    const auto identity = RomIdentity::Identify(cartrom.get(), romlen);
++    if (identity.boundlessCandidate && !identity.build)
++    {
++        Log(LogLevel::Error, "Unsupported Boundless build; cartridge not inserted.\n");
++        return nullptr;
++    }
++    if (identity.build) {
++        romparams.SaveMemType = 7; // Boundless declares a 1 MiB flash, including a new game.
++        romparams.ROMSize = romlen;
++        Log(LogLevel::Info, "Boundless Black 2 %s: 1 MiB flash\n", identity.build->version);
++    }
++
+     if (romparams.ROMSize != romlen)
+         Log(LogLevel::Warn, "!! bad ROM size %d (expected %d) rounded to %d\n", romlen, romparams.ROMSize, cartromsize);
+ 
+@@ -1678,6 +1723,8 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
+             irversion = 2; // Pokémon HG/SS, B/W, B2/W2
+     }
+ 
++    if (identity.build) irversion = 2; // The original IMWE header still uses Black 2 hardware.
++
+     std::unique_ptr<CartCommon> cart;
+     std::unique_ptr<u8[]> sram = args ? std::move(args->SRAM) : nullptr;
+     u32 sramlen = args ? args->SRAMLength : 0;
+@@ -2045,4 +2092,4 @@ void NDSCartSlot::WriteSPIData(u8 val) noexcept
+ 
+ }
+ 
+-}
+\ No newline at end of file
++}
+diff --git a/src/NDSCart.h b/src/NDSCart.h
+index 7e53e62..f41c4b3 100644
+--- a/src/NDSCart.h
++++ b/src/NDSCart.h
+@@ -176,6 +176,11 @@ protected:
+     u8 SRAMWrite_EEPROMTiny(u8 val, u32 pos, bool last);
+     u8 SRAMWrite_EEPROM(u8 val, u32 pos, bool last);
+     u8 SRAMWrite_FLASH(u8 val, u32 pos, bool last);
++    // Flash only: makes the save memory big enough for addr (doubling it), for carts whose ROM
++    // hacks use more than the original game's save (Boundless Black 2: 1 MB where Black 2 has
++    // 512 KB). Without it the addresses past the end fold back onto the start of the save.
++    void GrowSRAM(u32 addr);
++    bool GrowSave = false;
+ 
+     std::unique_ptr<u8[]> SRAM = nullptr;
+     u32 SRAMLength = 0;
 diff --git a/src/SPU.cpp b/src/SPU.cpp
 index 3c4aca7..7bf98ab 100644
 --- a/src/SPU.cpp
@@ -3558,128 +4475,18 @@ index ef7f895..2eeab82 100644
          switch ((Cnt >> 29) & 0x3)
          {
          case 0: return Run<0>(cycles); break;
-diff --git a/src/NDSCart.cpp b/src/NDSCart.cpp
-index bfc07f9..1307dc6 100644
---- a/src/NDSCart.cpp
-+++ b/src/NDSCart.cpp
-@@ -17,6 +17,8 @@
- */
-
- #include <string.h>
-+#include <cstdlib>
-+#include <cstdio>
- #include "NDS.h"
- #include "DSi.h"
- #include "NDSCart.h"
-@@ -26,6 +28,7 @@
- #include "melonDLDI.h"
- #include "FATStorage.h"
- #include "Utils.h"
-+#include "../../common/rom_identity.h"
-
- namespace melonDS
- {
-@@ -409,6 +412,10 @@ CartRetail::CartRetail(std::unique_ptr<u8[]>&& rom, u32 len, u32 chipid, bool ba
-         8192*1024, 16384*1024, 65536*1024
-     };
-     SRAMLength = sramlengths[savememtype];
-+    // A flash save bigger than the game's own (a ROM hack's, grown by GrowSRAM): kept whole.
-+    if (sram && savememtype >= 5 && savememtype <= 7 && sramlen > SRAMLength && sramlen <= 16*1024*1024 &&
-+        (sramlen & (sramlen - 1)) == 0)
-+        SRAMLength = sramlen;
-
-     if (SRAMLength)
-     { // If this cart should have any save data...
-@@ -706,8 +713,32 @@ u8 CartRetail::SRAMWrite_EEPROM(u8 val, u32 pos, bool last)
-     }
- }
-
-+void CartRetail::GrowSRAM(u32 addr)
-+{
-+    if (!GrowSave || !SRAM || addr < SRAMLength || addr >= 16*1024*1024) return;
-+    u32 len = SRAMLength;
-+    while (len <= addr) len <<= 1;
-+    auto bigger = std::make_unique<u8[]>(len);
-+    memset(bigger.get(), 0xFF, len);
-+    memcpy(bigger.get(), SRAM.get(), SRAMLength);
-+    Log(LogLevel::Info, "save memory: the game uses %u bytes, not %u: made bigger\n", len, SRAMLength);
-+    SRAM = std::move(bigger);
-+    SRAMLength = len;
-+    Platform::WriteNDSSave(SRAM.get(), SRAMLength, 0, SRAMLength, UserData);
-+}
+diff --git a/src/Savestate.h b/src/Savestate.h
+index f046e43..aaf0291 100644
+--- a/src/Savestate.h
++++ b/src/Savestate.h
+@@ -49,6 +49,10 @@ public:
+ 
+     bool Saving;
+ 
++    // ssrecomp: the console's main memory is left out of this state, both ways; whoever makes it
++    // copies the memory themselves (fast forward's music copy, frontend/ff_music.h).
++    bool MainRAMApart = false;
 +
- u8 CartRetail::SRAMWrite_FLASH(u8 val, u32 pos, bool last)
- {
-+    if (pos == 3)
-+    {
-+        // (the address is complete: 3 bytes after the command)
-+        const u32 addr = ((SRAMAddr << 8) | val) & 0xFFFFFF;
-+        // SSR_SAVE_TRACE=1: every flash command with its address (diagnostics for hacks' saves)
-+        static const bool trace = getenv("SSR_SAVE_TRACE") != nullptr;
-+        if (trace) fprintf(stderr, "[flash] cmd %02X addr %06X (save %u bytes)\n", SRAMCmd, addr, SRAMLength);
-+        GrowSRAM(addr | 0xFFFF); // (a sector erase covers 64 KB)
-+    }
-+
-     switch (SRAMCmd)
-     {
-     case 0x05: // read status register
-@@ -1105,6 +1136,8 @@ CartRetailIR::CartRetailIR(
-     CartRetail(std::move(rom), len, chipid, badDSiDump, romparams, std::move(sram), sramlen, userdata, CartType::RetailIR),
-     IRVersion(irversion)
- {
-+    // (Pokémon's carts: their ROM hacks may use a bigger save, see GrowSRAM)
-+    GrowSave = SRAMType == 3;
- }
-
- CartRetailIR::~CartRetailIR() = default;
-@@ -1644,6 +1677,18 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
-             romparams.SaveMemType = 2; // assume EEPROM 64k (TODO FIXME)
-     }
-
-+    const auto identity = RomIdentity::Identify(cartrom.get(), romlen);
-+    if (identity.boundlessCandidate && !identity.build)
-+    {
-+        Log(LogLevel::Error, "Unsupported Boundless build; cartridge not inserted.\n");
-+        return nullptr;
-+    }
-+    if (identity.build) {
-+        romparams.SaveMemType = 7; // Boundless declares a 1 MiB flash, including a new game.
-+        romparams.ROMSize = romlen;
-+        Log(LogLevel::Info, "Boundless Black 2 %s: 1 MiB flash\n", identity.build->version);
-+    }
-+
-     if (romparams.ROMSize != romlen)
-         Log(LogLevel::Warn, "!! bad ROM size %d (expected %d) rounded to %d\n", romlen, romparams.ROMSize, cartromsize);
-
-@@ -1678,6 +1723,8 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
-             irversion = 2; // Pokémon HG/SS, B/W, B2/W2
-     }
-
-+    if (identity.build) irversion = 2; // The original IMWE header still uses Black 2 hardware.
-+
-     std::unique_ptr<CartCommon> cart;
-     std::unique_ptr<u8[]> sram = args ? std::move(args->SRAM) : nullptr;
-     u32 sramlen = args ? args->SRAMLength : 0;
-@@ -2045,4 +2092,4 @@ void NDSCartSlot::WriteSPIData(u8 val) noexcept
-
- }
-
--}
-\ No newline at end of file
-+}
-diff --git a/src/NDSCart.h b/src/NDSCart.h
-index 7e53e62..f41c4b3 100644
---- a/src/NDSCart.h
-+++ b/src/NDSCart.h
-@@ -176,6 +176,11 @@ protected:
-     u8 SRAMWrite_EEPROMTiny(u8 val, u32 pos, bool last);
-     u8 SRAMWrite_EEPROM(u8 val, u32 pos, bool last);
-     u8 SRAMWrite_FLASH(u8 val, u32 pos, bool last);
-+    // Flash only: makes the save memory big enough for addr (doubling it), for carts whose ROM
-+    // hacks use more than the original game's save (Boundless Black 2: 1 MB where Black 2 has
-+    // 512 KB). Without it the addresses past the end fold back onto the start of the save.
-+    void GrowSRAM(u32 addr);
-+    bool GrowSave = false;
-
-     std::unique_ptr<u8[]> SRAM = nullptr;
-     u32 SRAMLength = 0;
+     u32 CurSection;
+ 
+     void Section(const char* magic);
