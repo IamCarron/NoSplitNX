@@ -47,6 +47,10 @@ struct Probe
     u32 chunk; // the chunk the address is in (~0u: none): a function is not always a chunk's start
     RcHook hook = nullptr; // called on every entry (rc_add_hook), not only once a frame
     void* hookUser = nullptr;
+    // Placed by address rather than by a chunk (rc_add_probe_at): the function's first bytes
+    // in the game's own code, compared when it runs where other overlays' code can be.
+    u8 raw = 0, thumb = 0, expectLen = 0;
+    u8 expect[16] = {};
 };
 std::vector<Probe> probes;
 std::vector<u32> probeHead; // per halfword of main RAM: first probe index + 1
@@ -278,6 +282,16 @@ void WatchHit(void*, u32 addr, bool thumb)
         for (u32 p = probeHead[(addr - kMainBase) >> 1]; p; p = probes[p - 1].next)
         {
             Probe& pr = probes[p - 1];
+            if (pr.raw)
+            {
+                if ((bool)pr.thumb != thumb) continue;
+                if (pr.expectLen && memcmp(pr.expect, GuestPtr(&watchNds->ARM9, addr), pr.expectLen) != 0) continue;
+                if (pr.hook) { pr.hook(pr.hookUser, &watchNds->ARM9); continue; }
+                if (pr.lastFrame == rc_frame) continue;
+                pr.lastFrame = rc_frame;
+                rc_section_last_frame[pr.section] = rc_frame;
+                continue;
+            }
             if (pr.chunk == ~0u || (bool)rc_chunks[pr.chunk].thumb != thumb) continue;
             if (pr.hook)
             {
@@ -487,6 +501,25 @@ int rc_add_probe(const char* section, unsigned addr)
             chunkHasProbe[c] = 1;
             probes.back().chunk = c;
         }
+    head = (u32)probes.size();
+    WatchAddress(addr);
+    return (int)probes.size() - 1;
+}
+
+int rc_add_probe_at(const char* section, unsigned addr, int thumb, const unsigned char* expect, unsigned n)
+{
+    u32 sec = ~0u;
+    for (u32 s = 0; s < rc_num_sections; s++)
+        if (!strcmp(rc_sections[s].name, section)) sec = s;
+    if (sec == ~0u || addr < kMainBase || addr >= kMainEnd) return -1;
+    if (probeHead.empty()) probeHead.assign((kMainEnd - kMainBase) >> 1, 0);
+    u32& head = probeHead[(addr - kMainBase) >> 1];
+    probes.push_back({ addr, sec, 0, head, ~0u });
+    Probe& pr = probes.back();
+    pr.raw = 1;
+    pr.thumb = thumb ? 1 : 0;
+    pr.expectLen = (u8)(n < sizeof pr.expect ? n : sizeof pr.expect);
+    if (expect && pr.expectLen) memcpy(pr.expect, expect, pr.expectLen);
     head = (u32)probes.size();
     WatchAddress(addr);
     return (int)probes.size() - 1;

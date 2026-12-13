@@ -194,3 +194,8 @@ games, the ROM hacks and the decompilation projects for interoperability.
 The unit tests' fixtures (app/src/test/resources/fixtures) are snapshots of
 the emulated console's RAM while a game ran; like any RAM dump they hold a
 few kilobytes the game copied there from its ROM. They aren't in the app.
+
+pk_wide_games.h updated from PokeDaisy 1.7.1-beta.1 (commit ff69313349af0872751cd36931b91b7fc760ada3): its new rows for
+the families pk_wide.c here draws (FireRed, Emerald, expansion), and R.O.W.E. drawn with its corrected address. The
+Epsilon Emerald (PK_WIDE_FAMILY_EX32) and Generation 3 Evolved (PK_WIDE_FAMILY_EX80) rows are left out: their
+families need pk_wide.c's newer code.

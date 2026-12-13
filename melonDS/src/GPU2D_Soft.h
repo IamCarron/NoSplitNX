@@ -47,10 +47,17 @@ public:
     // EdgeBlend: how it mixes with the 3D world, eva | evb << 8 (in 16ths, as the DS blends:
     // own * eva + 3D * evb): 16 if it covers it (or there is no 3D below), 16 << 8 if the 3D
     // layer is on top. EdgeFlat: bit 0 if the 8 pixels at that edge all have that colour and
-    // layer (a fill, as opposed to a picture), bit 1 if that layer is a bitmap background.
+    // layer (a fill, as opposed to a picture), bit 1 if that layer is a bitmap background,
+    // SsrEdge3DGap (bit 2, SsrEdge.h) and SsrEdgeSeeThrough (bit 3: the 3D layer on top is
+    // see-through there, over a bitmap background it is blended with; known only where the
+    // processor draws the 3D).
+    // EdgeUnder: where that layer is a sprite over a background (BG0-BG3), the background's
+    // colour as the screen would show it without the sprite (0xFF000000 | XRGB8888); 0 if not.
     u32 EdgeColour[2][192 * 2] = {};
     u16 EdgeBlend[2][192 * 2] = {};
     u8 EdgeFlat[2][192 * 2] = {};
+    bool TrackWideGaps = false;
+    u32 EdgeUnder[2][192 * 2] = {};
     // ssrecomp: each line's background scroll registers (BG0-3 x and y), per 2D engine.
     u16 LineScroll[2][192][4][2] = {};
     // ssrecomp: each line's colour effect and master brightness registers (BLDCNT, BLDY,
@@ -166,12 +173,12 @@ private:
     }
     u32 ColorComposite(int i, u32 val1, u32 val2) const;
     // ssrecomp: fills EdgeColour and EdgeFlat for a line (before it is composited).
-    void RecordEdges(u32 line);
+    void RecordEdges(u32 line, bool trackGap);
 
     template<u32 bgmode> void DrawScanlineBGMode(u32 line);
     void DrawScanlineBGMode6(u32 line);
     void DrawScanlineBGMode7(u32 line);
-    void DrawScanline_BGOBJ(u32 line);
+    void DrawScanline_BGOBJ(u32 line, bool trackGap);
 
     // ssrecomp: defined here so that it is inlined into the drawing loops.
     static inline __attribute__((always_inline)) void DrawPixel_Normal(u32* dst, u16 color, u32 flag)

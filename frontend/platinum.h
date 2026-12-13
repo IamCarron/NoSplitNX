@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "ds_hack_profiles.h"
 #include "funcwatch.h"
 #include "gamecode.h"
 
@@ -140,17 +141,20 @@ struct PtFuncs
     // rain, thunderstorm, snow, heavy snow, blizzard, ashfall, sandstorm, hail, spirits and two
     // more).
     std::vector<int> weather;
+    int sandstorm = -1; // (its dust is a background too: Scene::weatherBg)
+    std::vector<int> dustBg, shadeBg;
+    bool AnyRan(const FuncWatch& fw, const std::vector<int>& fs, unsigned frames) const
+    {
+        for (int f : fs) if (f >= 0 && fw.Ran(f, frames)) return true;
+        return false;
+    }
 
     // romPath: the game being started; names: the functions the layouts watch (Platinum's are
     // added to it when the game is Platinum).
     void Init(const std::string& romPath, const FuncWatch& fw, std::vector<std::string>& names)
     {
         char code[5] = {};
-        if (FILE* f = fopen(romPath.c_str(), "rb"))
-        {
-            if (fseek(f, 0x0C, SEEK_SET) != 0 || fread(code, 1, 4, f) != 4) code[0] = 0;
-            fclose(f);
-        }
+        if (const std::string c = DsHackProfiles::PlayedCode(romPath); c.size() == 4) memcpy(code, c.data(), 4);
         // (Diamond and Pearl: the same engine, their table has Platinum's names: tools/port_family.py.)
         on = IsGame(code, "CPUE") || IsGame(code, "ADAE") || IsGame(code, "APAE");
         dp = IsGame(code, "ADAE") || IsGame(code, "APAE");
@@ -195,6 +199,12 @@ struct PtFuncs
         for (const char* w : { "ov5_021D7658", "ov5_021D9FF8", "ov5_021D9F0C", "ov5_021D79F0", "ov5_021D7E54", "ov5_021D8FF8",
                                "ov5_021DA244", "ov5_021D8D08", "ov5_021D9464", "ov5_021DA8A0", "ov5_021D823C", "ov5_021D8948" })
             weather.push_back(find(w));
+        sandstorm = find("ov5_021D8D08");
+        // (Blizzard and ash: their snow and ash are in BG2 too, as the sandstorm's dust.)
+        for (const char* w : { "ov5_021D8D08", "ov5_021D8FF8", "ov5_021DA244" }) dustBg.push_back(find(w));
+        // (Cloudy, heavy rain, thunder, fog and deep fog lay a shade over the whole screen in BG2, all but its first and
+        // last columns, which showed as two dark lines down the edges of the 4:3 picture in widescreen.)
+        for (const char* w : { "ov5_021DAC68", "ov5_021D9FF8", "ov5_021D9F0C", "ov5_021DAEC0", "ov5_021DAD38" }) shadeBg.push_back(find(w));
         fprintf(stderr, "[platinum] field %d, menu %d, battle %d\n", field, startMenu, battle);
     }
 };

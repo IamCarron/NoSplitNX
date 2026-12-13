@@ -21,6 +21,7 @@
 #include <dirent.h>
 #include "ssr_os.h"
 #include "gamecode.h"
+#include "ds_hack_profiles.h"
 #include <sys/stat.h>
 
 #include <chrono>
@@ -136,6 +137,12 @@ inline const KnownGame* Known(const std::string& code)
         return result;
     }();
     for (const auto& g : regional) if (code == g.code) return &g;
+    static const std::vector<KnownGame> hacks = [] {
+        std::vector<KnownGame> list;
+        for (const auto& p : DsHackProfiles::profiles) list.push_back({p.code, p.name, p.save});
+        return list;
+    }();
+    for (const auto& g : hacks) if (code == g.code) return &g;
     return nullptr;
 }
 inline int Order(const std::string& code)
@@ -215,11 +222,19 @@ inline bool ReadGame(const std::string& rom, const std::string& folder, Game& g)
     g.rom = rom;
     g.folder = folder;
     g.identity = RomIdentity::Identify(f, (size_t)info.st_size);
+    bool underPlatinum = false;
     if (ok)
     {
         g.code.assign((const char*)header + 0x0C, 4);
         for (char c : g.code)
             if (c < 0x20 || c > 0x7E) ok = false;
+        if (ok && DsHackProfiles::HeartGoldUnderPlatinum(header, [&](uint32_t at, uint8_t* to, size_t n) {
+                return (uint64_t)at + n <= (uint64_t)info.st_size && fseek(f, (long)at, SEEK_SET) == 0 && fread(to, 1, n, f) == n;
+            }))
+        {
+            g.code = DsHackProfiles::kHeartGoldUnderPlatinum;
+            underPlatinum = true;
+        }
     }
     // The banner: version, CRCs, then the icon's 4-bit pixels (4x4 tiles of 8x8), its 16
     // colours (BGR555, the first transparent) and the title in six languages (UTF-16).
@@ -274,7 +289,9 @@ inline bool ReadGame(const std::string& rom, const std::string& folder, Game& g)
     }
 
     const std::string banTitle = g.name;
+    const auto* namedHack = DsHackProfiles::Match(header, sizeof header);
     const KnownGame* k = Known(g.identity.build ? g.identity.familyCode : g.code);
+    if (DsHackProfiles::Find(g.code) && !namedHack && !g.identity.build) k = nullptr;
     if (g.identity.boundlessCandidate && !g.identity.build) {
         g.name = "Boundless Black 2 (unsupported build)";
         g.saveName = stem + ".sav";
@@ -286,7 +303,8 @@ inline bool ReadGame(const std::string& rom, const std::string& folder, Game& g)
             k = Known(base);
     }
 
-    const bool isHack = g.identity.build || (!Known(g.code) && HackBaseCode(g.code) != nullptr) ||
+    const bool isHack = g.identity.build || namedHack || underPlatinum ||
+                        (!Known(g.code) && HackBaseCode(g.code) != nullptr) ||
                         IsCustomHackTitle(banTitle) || IsCustomHackTitle(stem);
     g.hack = isHack;
 
@@ -299,9 +317,11 @@ inline bool ReadGame(const std::string& rom, const std::string& folder, Game& g)
             g.name = banTitle;
         else if (isHack && IsCustomHackTitle(stem))
             g.name = stem;
+        else if (namedHack || underPlatinum)
+            g.name = !banTitle.empty() ? banTitle : (!stem.empty() ? stem : std::string(k->name));
         else
             g.name = k->name;
-        g.saveName = k->save;
+        g.saveName = namedHack ? std::string(namedHack->save) : k->save;
     }
     else
     {
@@ -320,7 +340,12 @@ inline bool ReadGame(const std::string& rom, const std::string& folder, Game& g)
     }
     else if (isHack)
     {
-        g.saveName = stem + ".sav";
+        if (namedHack && !g.identity.build)
+            g.saveName = namedHack->save;
+        else if (namedHack && stat((folder + "/" + namedHack->save).c_str(), &st) == 0)
+            g.saveName = namedHack->save;
+        else
+            g.saveName = stem + ".sav";
         g.hasSave = stat((folder + "/" + g.saveName).c_str(), &st) == 0;
     }
     else

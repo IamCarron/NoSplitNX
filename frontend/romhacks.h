@@ -7,6 +7,7 @@
 //    source's CRC-32; xdelta: the checksum of the first window it makes).
 // Nothing of the games is in here: only the clean ROMs' sizes and checksums.
 #include <algorithm>
+#include "ds_hack_profiles.h"
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -1262,10 +1263,8 @@ inline uint32_t CrcPadded(uint32_t crc, uint8_t v, uint64_t n)
 // and title) and the ARM9 overlays' files. A hack changes these (its code, its title, or its
 // files' sizes); copies of the clean game, trimmed or not, don't. (tools/romhacks/ds_fingerprint.py
 // works it out the same way.) False if the ROM's tables don't hold together.
-inline bool DsFingerprint(const std::string& rom, uint32_t& fp, uint8_t& rev, uint64_t& size)
+inline bool DsFingerprint(Reader& r, uint32_t& fp, uint8_t& rev, uint64_t& size)
 {
-    FileReader r;
-    if (!r.Open(rom)) return false;
     size = r.Size();
     uint8_t h[0x200];
     if (size < sizeof h || !r.Read(0, h, sizeof h)) return false;
@@ -1315,6 +1314,12 @@ inline bool DsFingerprint(const std::string& rom, uint32_t& fp, uint8_t& rev, ui
         }
     }
     return true;
+}
+
+inline bool DsFingerprint(const std::string& rom, uint32_t& fp, uint8_t& rev, uint64_t& size)
+{
+    FileReader r;
+    return r.Open(rom) && DsFingerprint(r, fp, rev, size);
 }
 
 struct Fingerprint
@@ -1405,6 +1410,13 @@ inline const std::vector<Fingerprint>& CleanDsFingerprints()
 // DSi part at the end), and a player's own clean game must keep its save and its features.
 inline Kind CheckDs(const std::string& rom, const std::string& code, Cache& cache, bool wait = false)
 {
+    if (DsHackProfiles::Find(code))
+    {
+        FileReader reader;
+        uint8_t header[0x20];
+        if (reader.Open(rom) && reader.Read(0, header, sizeof header) && DsHackProfiles::Match(header, sizeof header))
+            return Kind::Modified;
+    }
     std::vector<const Clean*> mine;
     for (const Clean& c : CleanDs())
         if (code == c.code) mine.push_back(&c);
@@ -1442,18 +1454,13 @@ inline Kind CheckDs(const std::string& rom, const std::string& code, Cache& cach
             if (!Hasher::Get().Result(rom, key, crc, read, wait)) return Kind::Unknown; // (being read: asked again later)
             // (A trimmed ROM: its end, all 0xFF or all 0x00, cut off.)
             if (read == size)
-            {
                 for (const Clean* c : mine)
                     if (size <= c->size &&
                         (crc == c->crc || CrcPadded(crc, 0xFF, c->size - size) == c->crc || CrcPadded(crc, 0x00, c->size - size) == c->crc))
                         kind = Kind::Clean;
-                // Read whole, trimmed (smaller than every listed release) and matching none: a hack
-                // (e.g. a trimmed Renegade Platinum). A full-size dump stays unknown so a player's
-                // own un-listed dump plays as its game.
-                bool releaseSize = false;
-                for (const Clean* c : mine) releaseSize |= size == c->size;
-                if (kind != Kind::Clean && !releaseSize) kind = Kind::Modified;
-            }
+            bool releaseSize = false;
+            for (const Clean* c : mine) releaseSize |= size == c->size;
+            if (read == size && kind != Kind::Clean && !releaseSize) kind = Kind::Modified;
         }
     }
     fprintf(stderr, "[romhacks] %s: %s (fingerprint %08X, revision %u)\n", rom.c_str(), KindName(kind), (unsigned)fp, (unsigned)rev);

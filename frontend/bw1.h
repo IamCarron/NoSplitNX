@@ -22,6 +22,7 @@
 #include "gamecode.h"
 #include <vector>
 
+#include "ds_hack_profiles.h"
 #include "funcwatch.h"
 #include "gen5strip.h"
 #include "merged.h"
@@ -58,11 +59,7 @@ public:
             fclose(f);
         }
         char code[5] = {};
-        if (FILE* f = fopen(romPath.c_str(), "rb"))
-        {
-            if (fseek(f, 0x0C, SEEK_SET) != 0 || fread(code, 1, 4, f) != 4) code[0] = 0;
-            fclose(f);
-        }
+        if (const std::string c = DsHackProfiles::PlayedCode(romPath); c.size() == 4) memcpy(code, c.data(), 4);
         on = IsGame(code, "IRBO") || IsGame(code, "IRAO");
         regionalMenu = RegionalProfiles::Find(code) != nullptr || std::string(code) == "IRBS"; // (Spanish Black: as when it had a profile)
         if (!on) return;
@@ -84,6 +81,14 @@ public:
         // asks YES / NO ("Give a nickname?"), which is polled by BTLV_INPUT_ProcessTouchInput.
         dexRegister = find("ZUKAN_TOROKU_GRAPHIC_Main");
         touchInput = find("BTLV_INPUT_ProcessTouchInput");
+        // A Pokedex entry's AREA and CRY pages: the map (AREA) and the cry's wave (CRY) are on the
+        // touch screen, the Pokemon's name, "<Pokemon>'s AREA" and the places it lives (once one is
+        // picked on the map) on the top screen (#293).
+        dexArea = find("ZUKAN_DETAIL_AREA_Main");
+        dexCry = find("ZUKAN_DETAIL_VOICE_Main");
+        // The Dowsing Machine: its rods, the close button and where to touch are on the touch
+        // screen; the top one shows the overworld (#294).
+        dowsing = find("DOWSING_Update");
         // The overworld's frame and the battle's two touch-screen menus (not watched again here:
         // the shared table already does).
         field = fw.Find("FieldmapProc_Update");
@@ -202,6 +207,24 @@ public:
                 Only(sc, "dex-register", 0);
                 sc.softBars = true;
             }
+            return;
+        }
+        if (!strcmp(sc.name, "pokedex-entry") && (Fw->Ran(dexArea, 2) || Fw->Ran(dexCry, 2)))
+        {
+            // Both screens side by side, the top one (the page's text) on the left.
+            sc = Stack("pokedex-area", { Crop(0, 0, 0, 256, 192), Crop(1, 0, 0, 256, 192) }, true, viewWidth);
+            return;
+        }
+        if (!strcmp(sc.name, "top") && Fw->Ran(dowsing, 2))
+        {
+            // The overworld as it is, the touch screen (the rods and the close button, all
+            // touchable) as a panel in the upper right corner.
+            Element p = Crop(1, 0, 0, 256, 192);
+            p.scale = wideView ? 0.42f : 0.36f;
+            p.dx = viewRight - 4 - 256 * p.scale;
+            p.dy = 4;
+            p.border = true;
+            sc.items.push_back(p);
             return;
         }
         if (Fw->Ran(badges, 2) || Fw->Ran(cardEdit, 2))
@@ -380,6 +403,7 @@ public:
 private:
     const FuncWatch* Fw = nullptr;
     int badges = -1, cardEdit = -1, report = -1, field = -1, dexRegister = -1, touchInput = -1;
+    int dexArea = -1, dexCry = -1, dowsing = -1;
     int commandMenu = -1, moveMenu = -1, targetMenu = -1;
     bool saving = false; // the save's screen was shown last
     // The battle's top piece (its holes) and HP boxes as BattleBoxes placed them last, and how
@@ -471,9 +495,10 @@ public:
         const bool commands = layer(39, 170) == LAYER_BG0 && layer(127, 180) == LAYER_BG0 &&
                               layer(216, 170) == LAYER_BG0 && layer(128, 100) == LAYER_BACKDROP &&
                               layer(39, 133) == LAYER_BG0 && layer(127, 149) == LAYER_BG0 && layer(216, 133) == LAYER_BG0;
+        auto clear = [&](int x, int y) { const int l = layer(x, y); return l == LAYER_BACKDROP || l == LAYER_OBJ; };
         const bool hexagons = layer(40, 74) == LAYER_BG1 && layer(216, 74) == LAYER_BG1 &&
                               layer(40, 120) == LAYER_BG1 && layer(216, 120) == LAYER_BG1 &&
-                              layer(0, 80) == LAYER_BACKDROP && layer(255, 80) == LAYER_BACKDROP;
+                              clear(0, 80) && clear(255, 80);
         if (!commands && !hexagons) return false;
         gridOut = hexagons;
         return true;

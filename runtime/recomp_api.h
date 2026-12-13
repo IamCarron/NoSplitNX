@@ -28,6 +28,11 @@ extern const unsigned rc_num_focus_syms;
 // Probes record the last frame in which a function was entered by recompiled code.
 // The address must be the function's first instruction.
 int rc_add_probe(const char* section, unsigned addr);
+// A probe placed at an address of the game being played rather than SoulSilver's (a hack whose
+// code moved: frontend/hack_probes.h), counted for `section`. Without the recompiled code only.
+// `expect`: the function's first `n` bytes (up to 16), checked where overlays share addresses
+// (none for the main program).
+int rc_add_probe_at(const char* section, unsigned addr, int thumb, const unsigned char* expect, unsigned n);
 unsigned rc_probe_last_frame(int probe);
 // Current value of the runtime's frame counter, for comparing with rc_probe_last_frame.
 unsigned rc_current_frame();

@@ -22,6 +22,7 @@
 #include "GPU.h"
 #include "GPU3D.h"
 #include "SsrProf.h" // ssrecomp
+#include "SsrEdge.h"
 
 // ssrecomp: layers (bit 0-3 BG0-BG3, bit 4 sprites) the frontend asks not to be drawn, per 2D engine.
 // Display only; the emulated registers are not touched.
@@ -110,7 +111,7 @@ inline __attribute__((always_inline)) u32 SoftRenderer::ColorComposite(int i, u3
     return val1;
 }
 
-void SoftRenderer::RecordEdges(u32 line)
+void SoftRenderer::RecordEdges(u32 line, bool trackGap)
 {
     // The 6 bits per channel of a layer pixel as the finished line has them (see the end of
     // DrawScanline).
@@ -129,9 +130,16 @@ void SoftRenderer::RecordEdges(u32 line)
             // column in (a background scrolled by one pixel: the sky of the Fly animation):
             // the 2D layer is what the view continues beside the screen. (See MergedEdgeColumn.)
             auto is3D = [&](int x) { return (BGOBJLine[x] >> 24 & 0xC0) == 0x40; };
+            auto isSprite = [](u32 f) { return (f & 0x40) ? (f & 0x80) != 0 : (f & 0x90) != 0; };
             bool inner = is3D(i) && !is3D(i + dir);
-            for (int k = 2; k < 9 && inner; k++)
-                inner = (BGOBJLine[i + dir * k] >> 24) == (BGOBJLine[i + dir] >> 24);
+            u32 layer = 0;
+            for (int k = 1; k < 9 && inner; k++)
+            {
+                const u32 f = BGOBJLine[i + dir * k] >> 24;
+                if (isSprite(f) || f == layer) continue;
+                if (!layer && (f & 0xC0) != 0x40) layer = f;
+                else inner = false;
+            }
             if (inner) i += dir;
         }
         const u32 val1 = BGOBJLine[i], val2 = BGOBJLine[256 + i];
@@ -177,6 +185,31 @@ void SoftRenderer::RecordEdges(u32 line)
         else if ((master >> 14) == 2) shown = ColorBrightnessDown(shown, factor, 0xF);
         EdgeColour[CurUnit->Num][line * 2 + side] = toXRGB(shown);
         EdgeBlend[CurUnit->Num][line * 2 + side] = (u16)(eva | evb << 8);
+        u32 under = 0;
+        auto isSprite = [](u32 f) { return (f & 0x40) ? (f & 0x80) != 0 : (f & 0x90) != 0; };
+        auto isBG = [](u32 f) { return !(f & 0xF0) && (f & 0x0F); };
+        if (isSprite(flag1))
+        {
+            for (int k = 0; k < 2 && !under; k++)
+            {
+                const int c = i + dir * k;
+                u32 v = BGOBJLine[256 + c];
+                if (k == 1 && !isSprite(BGOBJLine[c] >> 24)) v = BGOBJLine[c];
+                const u32 f = v >> 24;
+                if (!isBG(f)) continue;
+                u32 u = v;
+                if ((blendCnt & f) && (WindowMask[c] & 0x20))
+                {
+                    const u32 effect = (blendCnt >> 6) & 3;
+                    if (effect == 2) u = ColorBrightnessUp(v, CurUnit->EVY, 0x8);
+                    else if (effect == 3) u = ColorBrightnessDown(v, CurUnit->EVY, 0x7);
+                }
+                if ((master >> 14) == 1) u = ColorBrightnessUp(u, factor, 0x0);
+                else if ((master >> 14) == 2) u = ColorBrightnessDown(u, factor, 0xF);
+                under = 0xFF000000 | toXRGB(u);
+            }
+        }
+        EdgeUnder[CurUnit->Num][line * 2 + side] = under;
         bool flat = true;
         for (int k = 1; k < 8 && flat; k++)
         {
@@ -186,10 +219,20 @@ void SoftRenderer::RecordEdges(u32 line)
         // A bitmap background: where the game shows a captured picture of the screen
         // (BG2 or BG3 as an extended bitmap, or BG2 in the large-bitmap mode).
         const u32 mode = CurUnit->DispCnt & 7;
-        const bool bitmap = (flag1 & 0xC0) == 0 &&
-            (((flag1 & 0x04) && ((mode == 5 && (CurUnit->BGCnt[2] & 0x80)) || mode == 6)) ||
-             ((flag1 & 0x08) && mode >= 3 && mode <= 5 && (CurUnit->BGCnt[3] & 0x80)));
-        EdgeFlat[CurUnit->Num][line * 2 + side] = (flat ? 1 : 0) | (bitmap ? 2 : 0);
+        auto isBitmap = [&](u32 flag) {
+            return (flag & 0xC0) == 0 &&
+                (((flag & 0x04) && ((mode == 5 && (CurUnit->BGCnt[2] & 0x80)) || mode == 6)) ||
+                 ((flag & 0x08) && mode >= 3 && mode <= 5 && (CurUnit->BGCnt[3] & 0x80)));
+        };
+        const bool bitmap = isBitmap(flag1);
+        const bool shaded = (((master >> 14) == 1 || (master >> 14) == 2) && (master & 0x1F)) ||
+            (((blendCnt >> 6) & 3) >= 2 && CurUnit->EVY && (blendCnt & 0x21));
+        const bool gap = trackGap && (CurUnit->DispCnt & 0x30108) == 0x10108 && !(rc_hide_layers[0] & 1) &&
+            flag1 == 0x20 && !shaded && (WindowMask[i] & 0x01) && _3DLine && (_3DLine[i] >> 24) == 0;
+        const bool underSeeThrough = (flag1 & 0xC0) == 0x40 && !GPU.GPU3D.IsRendererAccelerated() &&
+            (flag1 & 0x1F) < 31 && isBitmap(flag2) && (blendCnt & ((flag2 & 0x0F) << 8));
+        EdgeFlat[CurUnit->Num][line * 2 + side] = (flat ? 1 : 0) | (bitmap ? 2 : 0) |
+            (gap ? melonDS::SsrEdge3DGap : 0) | (underSeeThrough ? melonDS::SsrEdgeSeeThrough : 0);
     }
 }
 
@@ -246,8 +289,14 @@ void SoftRenderer::DrawScanline(u32 line, Unit* unit)
     int stride = GPU.GPU3D.IsRendererAccelerated() ? (256*3 + 1) : 256;
     u32* dst = &Framebuffer[CurUnit->Num][stride * line];
 
-    int n3dline = line;
+    const u32 n3dline = line;
     line = GPU.VCount;
+    const bool trackGap = TrackWideGaps && CurUnit->Num == 0;
+    const auto invalidateGap = [&](u32 y) {
+        if (!trackGap || y >= 192) return;
+        for (int side = 0; side < 2; ++side) EdgeFlat[0][y * 2 + side] &= ~melonDS::SsrEdge3DGap;
+        Cache[0][y].valid = false;
+    };
 
     if (CurUnit->Num == 0)
     {
@@ -299,6 +348,7 @@ void SoftRenderer::DrawScanline(u32 line, Unit* unit)
 
     if (forceblank)
     {
+        invalidateGap(n3dline);
         for (int i = 0; i < 256; i++)
             dst[i] = 0xFFFFFFFF;
 
@@ -313,7 +363,7 @@ void SoftRenderer::DrawScanline(u32 line, Unit* unit)
     dispmode &= (CurUnit->Num ? 0x1 : 0x3);
 
     LineCache* cache = nullptr;
-    if (line < 192 && (u32)n3dline == line && dispmode == 1 && !CurUnit->CaptureLatch && !GPU.GPU3D.IsRendererAccelerated())
+    if (line < 192 && n3dline == line && dispmode == 1 && !CurUnit->CaptureLatch && !GPU.GPU3D.IsRendererAccelerated())
     {
         cache = &Cache[CurUnit->Num][line];
         const u32 num = CurUnit->Num;
@@ -357,11 +407,16 @@ void SoftRenderer::DrawScanline(u32 line, Unit* unit)
         }
         if (with3D) memcpy(cache->line3D, _3DLine, sizeof(cache->line3D));
     }
+    else
+    {
+        invalidateGap(n3dline);
+        if (line != n3dline) invalidateGap(line);
+    }
 
     // always render regular graphics
     const s32 refsBefore[4] = { CurUnit->BGXRefInternal[0], CurUnit->BGXRefInternal[1],
                                 CurUnit->BGYRefInternal[0], CurUnit->BGYRefInternal[1] };
-    DrawScanline_BGOBJ(line);
+    DrawScanline_BGOBJ(line, trackGap && n3dline == line && !CurUnit->CaptureLatch);
     if (cache)
     {
         cache->refStep[0] = CurUnit->BGXRefInternal[0] - refsBefore[0];
@@ -892,7 +947,7 @@ void SoftRenderer::DrawScanlineBGMode7(u32 line)
     }
 }
 
-void SoftRenderer::DrawScanline_BGOBJ(u32 line)
+void SoftRenderer::DrawScanline_BGOBJ(u32 line, bool trackGap)
 {
     if (line < 192)
         for (int i = 0; i < 4; i++)
@@ -916,7 +971,12 @@ void SoftRenderer::DrawScanline_BGOBJ(u32 line)
     {
         for (int i = 0; i < 256; i++)
             BGOBJLine[i] = 0xFF3F3F3F;
-        if (line < 192) memset(&LayerFlags[CurUnit->Num][line * 256], 0x20, 256);
+        if (line < 192)
+        {
+            memset(&LayerFlags[CurUnit->Num][line * 256], 0x20, 256);
+            if (trackGap)
+                for (int side = 0; side < 2; ++side) EdgeFlat[0][line * 2 + side] &= ~melonDS::SsrEdge3DGap;
+        }
 
         return;
     }
@@ -963,7 +1023,7 @@ void SoftRenderer::DrawScanline_BGOBJ(u32 line)
     if (!GPU.GPU3D.IsRendererAccelerated())
     {
         u8* layerFlags = line < 192 ? &LayerFlags[CurUnit->Num][line * 256] : nullptr;
-        if (line < 192) RecordEdges(line);
+        if (line < 192) RecordEdges(line, trackGap);
         u8* objPrio = line < 192 ? &ObjPrio[CurUnit->Num][line * 256] : nullptr;
         const u32* objLine = OBJLine[CurUnit->Num];
         for (int i = 0; i < 256; i++)

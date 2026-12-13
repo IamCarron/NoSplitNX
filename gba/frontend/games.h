@@ -235,6 +235,45 @@ inline bool PatchFits(const std::vector<uint8_t>& rom, const WidePatch& patch, s
     return true;
 }
 
+// How nearly a patch fits a ROM it doesn't fit exactly: the number of its "same" lines (the code it
+// hooks, written over) that match, or -1 when something it can't do without is in the way (its
+// free space used, a function it calls changed, the ROM too small).
+inline int PatchNearFit(const std::vector<uint8_t>& rom, const WidePatch& patch, int& total)
+{
+    int same = 0;
+    total = 0;
+    const char* s = patch.safety;
+    while (*s)
+    {
+        const char* end = strchr(s, '\n');
+        const std::string line(s, end ? end - s : strlen(s));
+        s = end ? end + 1 : s + line.size();
+        char kind[8] = {}, name[96] = {};
+        unsigned off = 0, size = 0, crc = 0;
+        const int got = sscanf(line.c_str(), "%7s %x %x %x %95s", kind, &off, &size, &crc, name);
+        if (got < 3) continue;
+        if (!strcmp(kind, "free"))
+        {
+            for (unsigned i = 0; i < size && off + i < rom.size(); i++)
+                if (rom[off + i] != 0xFF) return -1;
+        }
+        else if ((size_t)off + size > rom.size())
+            return -1;
+        else if (got >= 4)
+        {
+            const bool ok = doCrc32(rom.data() + off, size) == crc;
+            if (!strcmp(kind, "same"))
+            {
+                total++;
+                same += ok;
+            }
+            else if (!ok)
+                return -1;
+        }
+    }
+    return same;
+}
+
 // Why a hack can't take its game's widescreen patch even when tried anyway, or "" if it can be
 // tried: the patch's code calls the game's own functions where they are in the original (its
 // .safety list's call lines), and is written into space left free (its free lines). A hack
@@ -609,6 +648,25 @@ inline void Identify(Game& g, const std::vector<uint8_t>& rom)
             g.colour = PatchColour(p.name);
             return;
         }
+    // Nearly: three in four of the code it hooks as the patch expects, the rest only where the hack
+    // was put on another copy of its game. Taken as that build, "tried anyway".
+    {
+        const WidePatch* nearBest = nullptr;
+        int bestSame = 0;
+        for (const WidePatch& wp : kWidePatches)
+        {
+            int total = 0;
+            const int same = PatchNearFit(rom, wp, total);
+            if (total >= 4 && same * 4 >= total * 3 && same > bestSame) nearBest = &wp, bestSame = same;
+        }
+        if (nearBest)
+        {
+            g.patch = nearBest->name;
+            g.forced = true;
+            g.colour = PatchColour(nearBest->name);
+            return;
+        }
+    }
     const std::string code = Header(rom, 0xAC, 4);
     const char* codeBase = PatchForCode(code);
     const WidePatch* p = PatchForVersion(code, rom.size() > 0xBC ? rom[0xBC] : 0);
@@ -669,12 +727,35 @@ inline void Identify(Game& g, const std::vector<uint8_t>& rom)
     }
     if (!p)
         g.why = codeBase ? "NOT A VERSION WITH A WIDESCREEN PATCH" : "NOT ONE OF THE WIDESCREEN GAMES";
+    // Monomyth (its name in the header) that none of its patches fit: its patch copies much of
+    // the Emerald it is put on, so one made from another Emerald (or a pre-patched download) is
+    // a build of its own. Said plainly, with the two ways to the build NoSplitNX knows.
+    if (g.patch.empty() && Header(rom, 0xA0, 12) == "POKEMON MONO")
+        g.why = "THIS MONOMYTH WAS MADE FROM ANOTHER EMERALD. PATCH A CLEAN EMERALD (USA), OR PUT THE .BPS IN THE ROMS FOLDER";
 }
 
 // What the ROMs in the folder were found to be, kept in a file (saves/rom-list.txt): telling a
 // game needs the whole ROM read, which takes seconds from an SD card. A line per ROM (or .ips
 // with its base): what it was keyed on (path, size and time of the files), then the Game's
 // fields, separated by tabs. Only the lines used in the last look are kept.
+// What the cache lines were made with: their format (7: includes isGb and crc) and the
+// widescreen patches this build has.
+inline const std::string& ScanCacheVersion()
+{
+    static const std::string v = [] {
+        unsigned long h = 2166136261u;
+        for (const WidePatch& wp : kWidePatches)
+        {
+            for (const char* c = wp.name; *c; c++) h = (h ^ (unsigned char)*c) * 16777619u;
+            for (const char* c = wp.safety; *c; c++) h = (h ^ (unsigned char)*c) * 16777619u;
+        }
+        char b[24];
+        snprintf(b, sizeof b, "7-%08lx", h & 0xFFFFFFFFul);
+        return std::string(b);
+    }();
+    return v;
+}
+
 struct ScanCache
 {
     std::string path;
@@ -710,8 +791,8 @@ struct ScanCache
                 if (t == std::string::npos) break;
                 a = t + 1;
             }
-            // (An older list's lines: looked at again. Version 7 also stores isGb for GB/GBC ROMs.)
-            if (f.size() != 15 || f[14] != "7") continue;
+            // (An older list's lines: looked at again. Version 7-... stores isGb and crc for GB/GBC ROMs plus the patch set hash.)
+            if (f.size() != 15 || f[14] != ScanCacheVersion()) continue;
             Game g;
             g.rom = f[1];
             g.ips = f[2];
@@ -768,7 +849,7 @@ struct ScanCache
             snprintf(crcHex, sizeof crcHex, "%08X", (unsigned)g.crc);
             out += clean(e.first) + "\t" + clean(g.rom) + "\t" + clean(g.ips) + "\t" + clean(g.fileName) + "\t" + clean(g.key) +
                    "\t" + clean(g.name) + "\t" + g.sha1 + "\t" + g.patch + "\t" + clean(g.why) + "\t" + colour + "\t" +
-                   (g.known ? "1" : "0") + "\t" + (g.forced ? "1" : "0") + "\t" + crcHex + "\t" + (g.isGb ? "1" : "0") + "\t7\n";
+                   (g.known ? "1" : "0") + "\t" + (g.forced ? "1" : "0") + "\t" + crcHex + "\t" + (g.isGb ? "1" : "0") + "\t" + ScanCacheVersion() + "\n";
         }
         WriteFile(path, std::vector<uint8_t>(out.begin(), out.end()));
         changed = false;

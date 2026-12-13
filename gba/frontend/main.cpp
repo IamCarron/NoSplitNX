@@ -1087,6 +1087,15 @@ struct App
         core->reset(core);
         const uint32_t soldCrc = doCrc32(sold.data(), sold.size());
         pkWide = pk_wide_configure(soldCrc) != 0;
+        if (!g.isGb && !pkWide && !g.patch.empty())
+        {
+            // (A hack whose patch is a known build's but whose CRC isn't, Monomyth made from another Emerald: Zoom and
+            // the rest by that build's row, its RAM and tables being the hack's own.)
+            static const struct { const char* patch; uint32_t crc; } kSameAs[] = {
+                { "monomyth10", 0x8441c61b }, { "monomyth", 0x6ea29055 }, { "monomyth12", 0xc17b3cf0 } };
+            for (const auto& k : kSameAs)
+                if (g.patch == k.patch && pk_wide_add_same_as(soldCrc, k.crc)) pkWide = pk_wide_configure(soldCrc) != 0;
+        }
         camera.frameW = g.isGb ? 160 : GbaW;
         camera.frameH = g.isGb ? 144 : GbaH;
         camera.Reset();
@@ -1148,7 +1157,10 @@ struct App
             SDL_ClearQueuedAudio(audio);
             SDL_PauseAudioDevice(audio, 0);
         }
-        if (g.patch.empty() && !pkWide) Toast("NO WIDESCREEN FOR THIS ROM: " + g.why, 4000);
+        const bool expandOnly = !g.isGb && g.patch.empty() && pkWide && !ownShape;
+        if (g.patch.empty()) fprintf(stderr, "[gba] no widescreen patch: %s%s\n", g.why.c_str(), expandOnly ? " (the map in widescreen)" : "");
+        if (expandOnly) Toast("WIDESCREEN ON THE MAP: BATTLES AND MENUS IN THE GBA'S SHAPE", 4000);
+        else if (g.patch.empty() && !pkWide) Toast("NO WIDESCREEN FOR THIS ROM: " + g.why, 4000);
         else if (g.forced && !ownShape) Toast("ROM HACK: GLITCHY SIDES? TRY ASPECT RATIO 3:2", 6000);
 #ifdef GBAW_EMBEDDED
         autoStatePath = AutoState::Path(states + "/" + g.key + ".ss", doCrc32(rom.data(), rom.size()), rom.size());
@@ -1469,7 +1481,7 @@ struct App
     }
 
     bool DynamicWide1x() const { return game.patch.empty() && pkWide && WantedExtra() > 0; }
-    bool ZoomOn() const { return pkWide && set.Get("zoom") == "1"; }
+    bool ZoomOn() const { return pkWide && (set.Get("zoom") == "1" || DynamicWide1x()); }
 
     // ZOOM: the next step out (back to 1x after the last), said in a toast.
     void ZoomCycle()

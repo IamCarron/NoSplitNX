@@ -122,6 +122,11 @@ static const struct PkWideRom* find(const struct PkWideRom* roms, size_t n, uint
 // its row, rebuilt from that build's row with the ROM tables the hack moved. One at a time, set before the game starts.
 static struct PkWideRom derivedRom;
 
+int pk_wide_add_same_as(uint32_t crc, uint32_t knownCrc) {
+    const struct PkWideRom* known = FIND(PK_WIDE_ROMS, knownCrc);
+    return known ? pk_wide_add_derived(crc, knownCrc, known->a, PK_WIDE_ADDRS) : 0;
+}
+
 int pk_wide_add_derived(uint32_t crc, uint32_t baseCrc, const int32_t* a, int n) {
     const struct PkWideRom* base = FIND(PK_WIDE_ROMS, baseCrc);
     if (!crc || !base || n != PK_WIDE_ADDRS || FIND(PK_WIDE_ROMS, crc) || FIND(PK_FIELD_ONLY_ROMS, crc)) return 0;

@@ -39,7 +39,15 @@ public:
         else if (scene.edgeFill && !scene.items.empty() && scene.items[0].screen >= 0 && scene.items[0].screen < 2 && screens[scene.items[0].screen].pixels)
             DrawEdgeFill(screens[scene.items[0].screen], outW, v);
         else if ((scene.softBars || (scene.wide && scene.narrow)) && !scene.items.empty() && scene.items[0].screen >= 0 && scene.items[0].screen < 2 && screens[scene.items[0].screen].pixels && v.originX > 0)
-            DrawNarrowBars(screens[scene.items[0].screen], outW, outH, v, scene.wide && scene.narrow);
+        {
+            const bool held = scene.wide && scene.narrow && wide && MergedHeldWorld(*wide, screens[scene.items[0].screen], outW, outH);
+            if (held) DrawWide(scene, screens, outW, outH, v, smooth, *wide);
+            DrawNarrowBars(scene, screens[scene.items[0].screen], outW, outH, v, scene.wide && scene.narrow, held);
+            // (Otherwise the 3D in front of the picture over the bars: WideImage::liveOver.)
+            if (!held && scene.wide && scene.narrow && wide && wide->liveOver && !wide->held && !wide->placed && wide->pixels &&
+                wide->w > 0 && wide->h > 0)
+                DrawLiveOver(outW, outH, v, smooth, *wide);
+        }
 
         int slot = 0;
         bool first = true;
@@ -136,7 +144,7 @@ public:
             // battle waiting for a command (the strip's thirty-odd pieces, none of them
             // changing): a piece the same as last frame keeps its texture. (Not the piece under
             // the widescreen world, whose holes follow the world's picture.)
-            const bool canCache = !overWorld || wide->serial != 0;
+            const bool canCache = !overWorld || (wide->serial != 0 && !wide->liveOver);
             const uint64_t ws = overWorld ? wide->serial : 0;
             const bool steadyWorld = !overWorld || cached.wideSerial == ws;
             cached.wideSerial = ws;
@@ -215,7 +223,7 @@ public:
                         wideCol[x] = (wx >= 0 && wx < wide->w) ? wx : -1;
                     }
                 }
-                const bool fastLayerOnly = !keyed && !spriteKey && !el.whiteBoxText && al == 255 && !el.holeCount && el.cutX >= 256 && el.sx + el.sw <= 256;
+                const bool fastLayerOnly = !(overWorld && wide->liveOver) && !keyed && !spriteKey && !el.whiteBoxText && al == 255 && !el.holeCount && el.cutX >= 256 && el.sx + el.sw <= 256;
                 auto div255 = [](uint32_t val) -> uint32_t { return (val + 1u + (val >> 8)) >> 8; };
                 bool anyOpaque = false;
                 for (int y = 0; y < el.sh; y++)
@@ -260,8 +268,12 @@ public:
                     for (int x = 0; x < el.sw; x++)
                     {
                         uint32_t c = row[x] & 0xFFFFFF;
+                        const bool hasWorld = wideRow && x < 256 && wideCol[x] >= 0;
+                        const uint32_t worldPx = hasWorld ? wideRow[wideCol[x]]
+                            : (useWideMask ? MergedWidePixelAt(*wide, v, outW, outH, el.sx + x, sy) : 0u);
                         bool skip = el.Skips(el.sx + x, sy) ||
-                            (el.drop && frow && (LayerClass(frow[x]) & el.drop)) ||
+                            (el.drop && frow && (LayerClass(frow[x]) & el.drop) &&
+                                !(overWorld && wide->liveOver && MergedKeepSeeThrough(*wide, frow[x], worldPx, el.sx + x, sy))) ||
                             (wideRow && frow && LayerClass(frow[x]) == LAYER_BACKDROP &&
                                 (x < 256 ? (wideCol[x] >= 0 && (wideRow[wideCol[x]] >> 24) != 0)
                                          : MergedWideCovers(*wide, v, outW, outH, el.sx + x, sy))) ||
@@ -654,6 +666,60 @@ private:
         return Make(Slots[i], w, h);
     }
 
+    void DrawBackdropWing(const Scene& scene, const ScreenImage& top, const WideImage& wide,
+        int outW, int outH, const MergedView& v, bool smooth, int side, bool handled[192])
+    {
+        if (!scene.keepWideOverBackdrop || !wide.transparentRear) return;
+        const int wingStart = side ? std::max(0, (int)(v.originX + 255 * v.unit)) : 0;
+        const int wingEnd = side ? outW : std::min(outW, (int)std::ceil(v.originX + v.unit - 0.5f));
+        const int seam = side ? (int)(v.originX + 256 * v.unit) : (int)std::ceil(v.originX - 0.5f);
+        const int width = wingEnd - wingStart;
+        if ((side ? seam >= outW : seam <= 0) || width <= 0) return;
+
+        BackdropWing.clear();
+        BackdropCoverage.resize(width);
+        for (int y = 0; y < 192; ++y)
+        {
+            if (!top.edgeFlat || !(top.edgeFlat[y * 2 + side] & melonDS::SsrEdge3DGap)) continue;
+            const auto c = MergedEdgeContinuation(scene, top, y, side);
+            const int col = MergedEdgeColumn(top, y, side);
+            if (!MergedBackdropGap(scene, top, wide, y, col, side, c) || MergedBlankRow(top, y)) continue;
+            const MergedWingCoverage coverage(wide, v, outW, outH, y, smooth);
+            const int start = side && col == 255 ? seam : wingStart;
+            const int end = !side && col == 0 ? seam : wingEnd;
+            int covered = 0;
+            for (int x = start; x < end; ++x)
+            {
+                BackdropCoverage[x - wingStart] = coverage.Opaque(x);
+                covered += BackdropCoverage[x - wingStart];
+            }
+            if (!covered) continue;
+            handled[y] = true;
+            if (covered == end - start) continue;
+            for (int x = start; x < end; ++x)
+            {
+                if (BackdropCoverage[x - wingStart]) continue;
+                if (BackdropWing.empty()) BackdropWing.assign((size_t)width * 192, 0);
+                BackdropWing[(size_t)y * width + x - wingStart] = 0xFF000000u | c.rgb;
+            }
+        }
+
+        // Reuse a small texture spanning only the margin. A fully covered wing needs no upload.
+        if (!BackdropWing.empty())
+        {
+            SDL_Texture* tex = Make(BackdropWingTex[side], width, 192);
+            const SDL_Rect dst = { wingStart, (int)v.originY, width, (int)(192 * v.unit + 0.5f) };
+            if (!tex || SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND) != 0 ||
+                SDL_SetTextureScaleMode(tex, SDL_ScaleModeNearest) != 0 ||
+                SDL_UpdateTexture(tex, nullptr, BackdropWing.data(), width * 4) != 0 ||
+                SDL_RenderCopy(R, tex, nullptr, &dst) != 0)
+            {
+                std::fill_n(handled, 192, false);
+                return;
+            }
+        }
+    }
+
     // The widescreen 3D picture with the game's fade, and the continuation of whatever 2D
     // reaches the left or right edge of the top screen (a wipe closing in, a flash).
     void DrawWide(const Scene& scene, const ScreenImage screens[2], int outW, int outH, const MergedView& v, bool smooth,
@@ -664,18 +730,27 @@ private:
         if (!tex) return;
         SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
         SDL_SetTextureScaleMode(tex, smooth ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
-        const uint64_t wideSig = wide.serial ? (wide.serial ^ ((uint64_t)outW << 32) ^ (uint32_t)outH) : 0;
-        if (wide.placed || !wideSig || !WideTex.hasSig || WideTex.sig != wideSig)
+        const int fillX0 = (int)std::floor(MergedWideX(v.originX, wide.w, outW, outH));
+        const int fillX1 = (int)std::ceil(MergedWideX(v.originX + 256 * v.unit, wide.w, outW, outH));
+        const uint64_t wideSig = wide.serial ? (wide.serial ^ ((uint64_t)outW << 32) ^ (uint32_t)outH ^
+            ((uint64_t)fillX0 << 16) ^ (uint32_t)fillX1) : 0;
+        if (wide.placed || !wideSig || !WideTex.hasSig || WideTex.sig != wideSig || wide.liveOver)
         {
             const auto t0 = std::chrono::steady_clock::now();
             const uint32_t* px = wide.placed ? wide.pixels
-                : MergedFillWideHoles(wide, (int)std::floor(MergedWideX(v.originX, wide.w, outW, outH)),
-                      (int)std::ceil(MergedWideX(v.originX + 256 * v.unit, wide.w, outW, outH)), WideFilled);
+                : MergedFillWideHoles(wide, fillX0, fillX1, WideFilled);
             if (!px) return;
+            // (With the 3D in front of a picture, its see-through pixels over black: MergedSeeThroughOverBlack.)
+            if (wide.liveOver && !wide.placed)
+            {
+                WideOver.resize((size_t)wide.w * wide.h);
+                for (size_t i = 0; i < WideOver.size(); i++) WideOver[i] = MergedSeeThroughOverBlack(px[i]);
+                px = WideOver.data();
+            }
             const bool uploaded = SDL_UpdateTexture(tex, nullptr, px, wide.w * 4) == 0;
             WideUploadMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             WideUploads++;
-            WideTex.hasSig = uploaded && !wide.placed && wideSig != 0;
+            WideTex.hasSig = uploaded && !wide.placed && wideSig != 0 && !wide.liveOver;
             WideTex.sig = wideSig;
         }
         if (wide.placed)
@@ -731,6 +806,8 @@ private:
                 SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD);
         for (int side = 0; side < 2; side++)
         {
+            bool backdropHandled[192] = {};
+            DrawBackdropWing(scene, top, wide, outW, outH, v, smooth, side, backdropHandled);
             // A 16-pixel-wide texture per side, repeated outwards from the screen's edge: a
             // row that goes on as a pattern has its 16 edge pixels in it, any other row its
             // one colour 16 times.
@@ -739,7 +816,8 @@ private:
             uint64_t edgeInSig = 1469598103934665603ULL;
             for (int y = 0; y < 192; y++)
             {
-                const EdgeContinuation c = MergedEdgeContinuation(scene, top, y, side);
+                const EdgeContinuation c = backdropHandled[y] ? EdgeContinuation{ 0, 0, 16 }
+                    : MergedEdgeContinuation(scene, top, y, side);
                 any |= !c.none();
                 // (Continued from the next column in: the outermost column, the 3D world alone,
                 // is covered by the same, or a slit shows at the screen's edge. Elsewhere: left as it is.)
@@ -838,13 +916,12 @@ private:
                     SDL_RenderCopyF(R, in, &src, &dst);
                 }
         }
-        // The weather's particles beside the screen (Scene::weatherObj): the top screen's
-        // sprites, drawn again one screen width to the left and to the right.
-        if (scene.weatherObj && (left > 0 || right < outW))
+        // The weather's particles beside the screen (Scene::weatherObj, weatherRepeat, weatherBg).
+        if (const uint8_t classes = scene.WeatherClasses(); (classes || scene.weatherBg) && (left > 0 || right < outW))
         {
             bool anyWeather = false;
             uint64_t weatherSig = 1469598103934665603ULL;
-            // Extract the weather sprite pixels once for both sides instead of duplicating work.
+            // Extract the weather sprite/background pixels once for both sides instead of duplicating work.
             for (int y = 0; y < 192; y++)
             {
                 uint32_t* row = &Weather[y * 256];
@@ -856,7 +933,9 @@ private:
                 for (int x = 0; x < 256; x++)
                 {
                     const int i = y * 256 + x;
-                    const uint32_t px = LayerClass(top.flags[i]) == LAYER_OBJ ? 0xFF000000u | (top.pixels[i] & 0xFFFFFF) : 0u;
+                    const uint8_t lc = LayerClass(top.flags[i]);
+                    const uint32_t px = (lc & classes) ? 0xFF000000u | (top.pixels[i] & 0xFFFFFF)
+                        : (scene.weatherBg && lc == scene.weatherBg) ? 0xC0000000u | (top.pixels[i] & 0xFFFFFF) : 0u;
                     row[x] = px;
                     if (px)
                     {
@@ -894,21 +973,46 @@ private:
         (void)outH;
     }
 
+    // The 3D drawn now beside a 4:3 picture, over the bars there as over the picture.
+    void DrawLiveOver(int outW, int outH, const MergedView& v, bool smooth, const WideImage& wide)
+    {
+        SDL_Texture* tex = Make(LiveTex, wide.w, wide.h);
+        if (!tex || SDL_UpdateTexture(tex, nullptr, wide.pixels, wide.w * 4) != 0) return;
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(tex, smooth ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
+        const int k = wide.fadeMode == 2 ? 255 * (16 - wide.fade) / 16 : 255;
+        SDL_SetTextureColorMod(tex, k, k, k);
+        int x0, x1;
+        MergedViewColumns(outW, outH, x0, x1);
+        const SDL_Rect worldRect = { x0, 0, x1 - x0, outH };
+        const int left = (int)v.originX, right = (int)(v.originX + 256 * v.unit);
+        const SDL_Rect sides[2] = { { x0, 0, left - x0, outH }, { right, 0, x1 - right, outH } };
+        for (const SDL_Rect& clip : sides)
+        {
+            if (clip.w <= 0) continue;
+            SDL_RenderSetClipRect(R, &clip);
+            SDL_RenderCopy(R, tex, nullptr, &worldRect);
+        }
+        SDL_RenderSetClipRect(R, nullptr);
+    }
+
     // The bars beside a 4:3 picture on a wide view (MergedNarrowBars): a colour per row.
-    void DrawNarrowBars(const ScreenImage& top, int outW, int outH, const MergedView& v, bool calm)
+    void DrawNarrowBars(const Scene& scene, const ScreenImage& top, int outW, int outH, const MergedView& v, bool calm, bool held = false)
     {
         if (!top.pixels) return;
         uint32_t bars[2][192];
         MergedNarrowBars(top, bars[0], bars[1], calm);
+        if (held) std::fill(&bars[0][0], &bars[0][0] + 2 * 192, 0u);
+        if (calm) MergedNarrowBands(scene, top, bars[0], bars[1]);
         const int left = (int)v.originX, right = (int)(v.originX + 256 * v.unit);
         const float y0 = v.originY, h = 192 * v.unit;
         for (int side = 0; side < 2; side++)
         {
             SDL_Texture* t = Make(NarrowTex[side], 8, 192);
             if (!t) continue;
-            SDL_SetTextureBlendMode(t, SDL_BLENDMODE_NONE);
+            SDL_SetTextureBlendMode(t, held ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
             SDL_SetTextureScaleMode(t, SDL_ScaleModeNearest);
-            uint64_t narrowSig = 1469598103934665603ULL;
+            uint64_t narrowSig = 1469598103934665603ULL ^ (held ? 1ull : 0ull);
             for (int y = 0; y < 192; y++)
             {
                 std::fill(&NarrowBuf[y * 8], &NarrowBuf[y * 8] + 8, bars[side][y]);
@@ -1059,13 +1163,16 @@ private:
     std::vector<uint8_t> CrispAny;   // (whether Crisp[slot] has any pixel to draw)
     std::vector<uint32_t> CrispBuf;
     std::vector<bool> CachedPremul; // (each slot's last blend mode, for a texture not uploaded again)
-    Tex WideTex, EdgeTex[2], EdgeInTex[2], FillTex[2], CoverTex[2], NarrowTex[2], WeatherTex[2];
+    Tex WideTex, LiveTex, EdgeTex[2], EdgeInTex[2], FillTex[2], CoverTex[2], NarrowTex[2], WeatherTex[2];
+    Tex BackdropWingTex[2];
+    std::vector<uint32_t> BackdropWing;
+    std::vector<uint8_t> BackdropCoverage;
     uint32_t Fill[16 * 192];
     uint32_t Cover[8 * 192];
     Tex BoxTex;
     std::vector<uint32_t> BoxBuf;
     std::vector<SDL_Rect> Spans;
-    std::vector<uint32_t> Buf, WideFilled;
+    std::vector<uint32_t> Buf, WideFilled, WideOver;
     uint32_t Edge[16 * 192];
     uint32_t EdgeIn[8 * 192]; // the screen's own outermost column, where a row is continued from the next one in
     uint32_t NarrowBuf[8 * 192]; // 32-byte stride aligned buffer for side bars

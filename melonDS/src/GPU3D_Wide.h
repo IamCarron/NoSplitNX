@@ -15,13 +15,20 @@ namespace melonDS
 class GPU;
 class GPU3D;
 
+// HGSS slides the far platform from center X = -64 to X = 192 in DS pixels.
+inline int BattleEntryOffset(int center, int extra)
+{
+    const int progress = center + 64;
+    return progress <= 0 ? 0 : progress >= 256 ? extra : extra * progress / 256;
+}
+
 struct WideState
 {
     GPU3D* Owner = nullptr;   // the console whose scene is drawn wide; nullptr turns it off
     int Width = 0, Height = 0; // size to draw at, set by the frontend
     float ViewWidth = 256;    // width of the view in DS pixels (256 = no extra width)
-    // ZOOM OUT: the world drawn this many times smaller each way, so the same picture shows more
-    // of it above and below as well as at the sides. 1 = none.
+    // ZOOM OUT (phase 1, test only): the world drawn this many times smaller each way, so the same
+    // picture shows more of it above and below as well as at the sides. 1 = none.
     float Zoom = 1;
     // LOOK AROUND: the view moved this far right and up, in halves of the (zoomed) picture: 0.5 = a quarter of
     // the picture. Only while zoomed out.
@@ -31,6 +38,7 @@ struct WideState
     // and Platinum, whose overhead views have none and where it only stretched trees and opened
     // cracks between the ground's tiles.
     bool ExtendEdges = true;
+    int BattleEntryWidth = 0; // extra travel for HGSS's opponent during the opening slide
 
     // The image that belongs to the frame the 2D renderer has just output: XRGB, with
     // the top byte 0 where no polygon was drawn. Three buffers take turns, so it stays as it
@@ -39,6 +47,7 @@ struct WideState
     const u32* Front = nullptr;
     int FrontW = 0, FrontH = 0;
     u64 FrontSerial = 0;      // changes whenever Front does
+    bool FrontTransparentRear = false; // this GPU frame's rear plane started clear
 };
 extern WideState Wide;
 

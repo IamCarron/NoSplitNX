@@ -117,6 +117,8 @@ int pk_wide_knows(uint32_t crc);
  * [crc] by [a] (PK_WIDE_ADDRS values: the retail row [baseCrc] with the hack's own ROM tables), in [baseCrc]'s family.
  * One such ROM at a time (a new one replaces it); refused (0) for a ROM the tables already have or an unknown base. */
 int pk_wide_add_derived(uint32_t crc, uint32_t baseCrc, const int32_t* a, int n);
+/** [crc] by the row of the build it plays as ([knownCrc]: the same hack made from another copy of its game). */
+int pk_wide_add_same_as(uint32_t crc, uint32_t knownCrc);
 
 /** SCENE SPEEDS / AUTO-RUN / RUN INDOORS: load this game's addresses for [pk_field_state] (0 = none: it says nothing). */
 int pk_field_configure(uint32_t crc);
