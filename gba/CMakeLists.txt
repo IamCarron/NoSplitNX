@@ -148,7 +148,7 @@ if(TARGET pokedaisy_core)
         frontend/pokedaisy/gb_field.c
         frontend/pokedaisy/pd_flight_area.c)
 endif()
-set(GBAW_SOURCES frontend/main.cpp frontend/third_party/xbrz/xbrz.cpp ${GBAW_PK_WIDE} "${CMAKE_CURRENT_BINARY_DIR}/gen/patches.h" "${CMAKE_CURRENT_BINARY_DIR}/gen/art.h")
+set(GBAW_SOURCES frontend/main.cpp frontend/third_party/xbrz/xbrz.cpp ${GBAW_PK_WIDE} frontend/pokedaisy/pk_call_lite.c "${CMAKE_CURRENT_BINARY_DIR}/gen/patches.h" "${CMAKE_CURRENT_BINARY_DIR}/gen/art.h")
 get_target_property(GBAW_MGBA_DEFS mgba COMPILE_DEFINITIONS)
 if(GBAW_EMBEDDED)
     # The library for the launcher: the player without its own list (embed.h), on the

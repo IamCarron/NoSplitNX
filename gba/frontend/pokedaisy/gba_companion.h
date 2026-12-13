@@ -123,6 +123,24 @@ public:
 #endif
     }
 
+    // Addresses for GBA Block C gameplay toggles (party, SaveBlock1 ptr, inBattle, staticBlocks, vanilla vs hack).
+    bool GameplayAddrs(uint32_t& party, uint32_t& saveBlock1, uint32_t& inBattleAddr, bool& staticBlocks, bool& vanilla) const
+    {
+#ifdef GBAW_POKEDAISY
+        if (!active || isGb || !game.cfg || !game.cfg->saveBlock1Ptr || !game.cfg->partyFns || !game.cfg->partyFns->party)
+            return false;
+        party = game.cfg->partyFns->party;
+        saveBlock1 = game.cfg->saveBlock1Ptr;
+        inBattleAddr = game.cfg->gMain ? (game.cfg->gMain + game.cfg->inBattleOff) : 0u;
+        staticBlocks = game.cfg->staticSaveBlocks;
+        vanilla = !game.entry || !game.entry->fieldCfg;
+        return true;
+#else
+        (void)party; (void)saveBlock1; (void)inBattleAddr; (void)staticBlocks; (void)vanilla;
+        return false;
+#endif
+    }
+
     static bool ReadMemory(void* ctx, uint32_t a, void* out, size_t n)
     {
         struct mCore* c = static_cast<struct mCore*>(ctx);

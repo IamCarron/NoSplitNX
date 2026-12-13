@@ -561,11 +561,36 @@ inline void FindArt(Game& g, const std::string& listFolder)
     }
 }
 
-// The ROMs in a folder (and in its roms/ folder, with subfolder); their saves go in the folder
-// itself.
+// The folders right inside dir (not deeper), by name; "." and ".." and hidden ones left out.
+inline std::vector<std::string> SubFolders(const std::string& dir)
+{
+    std::vector<std::string> out;
+    if (DIR* d = opendir(dir.c_str()))
+    {
+        while (dirent* e = readdir(d))
+        {
+            if (e->d_name[0] == '.') continue;
+            const std::string p = dir + "/" + e->d_name;
+            struct stat st;
+            if (stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) out.push_back(p);
+        }
+        closedir(d);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// The ROMs in a folder (and in its roms/ folder, plus 1-level subfolders); their saves go in the
+// folder itself.
 inline void ScanFolder(const std::string& folder, std::vector<Game>& out, bool subfolder = true)
 {
-    for (const std::string& dir : { folder, subfolder ? folder + "/roms" : std::string() })
+    std::vector<std::string> dirs = { folder };
+    if (subfolder)
+    {
+        dirs.push_back(folder + "/roms");
+        for (const std::string& sub : SubFolders(folder + "/roms")) dirs.push_back(sub);
+    }
+    for (const std::string& dir : dirs)
     {
         if (dir.empty()) continue;
         DIR* d = opendir(dir.c_str());
@@ -2070,6 +2095,12 @@ inline std::vector<Setting> SettingsList()
                   "STABLE: ONLY FINAL RELEASES. BETA: ALSO RECEIVES PRE-RELEASE BUILDS TO TEST NEW FEATURES EARLY." });
 #endif
 
+    l.push_back({ "view", "SCREEN LAYOUT", { { "merged", "MERGED" }, { "hybrid", "HYBRID" }, { "side", "SIDE" }, { "vertical", "VERTICAL" }, { "top", "TOP" }, { "bottom", "BOTTOM" } }, "merged",
+                  "MERGED: THE ONE WIDESCREEN PICTURE. THE OTHERS SHOW THE TWO DS SCREENS LAID OUT AS ON OTHER EMULATORS." });
+    l.push_back({ "large_screen", "LARGE SCREEN", { { "auto", "AUTO" }, { "top", "TOP" }, { "bottom", "BOTTOM" } }, "auto",
+                  "FOR THE LAYOUTS WITH A LARGE AND A SMALL SCREEN: WHICH ONE IS LARGE. AUTO FOLLOWS WHAT THE GAME IS DOING." });
+    l.push_back({ "battle_layout", "BATTLE LAYOUT", { { "", "SAME" }, { "merged", "WIDESCREEN" }, { "hybrid", "BIG + SMALL" }, { "side", "SIDE BY SIDE" }, { "vertical", "STACKED" }, { "top", "TOP ONLY" }, { "bottom", "BOTTOM ONLY" } }, "",
+                  "SCREEN LAYOUT DURING BATTLES. SAME KEEPS YOUR SCREEN LAYOUT; PICK ANOTHER TO SWITCH AUTOMATICALLY WHEN A BATTLE STARTS AND BACK WHEN IT ENDS." });
 #ifdef __SWITCH__
     // (The first start's 60 FPS and WORLD DETAIL depend on the game: SoulSilver and HeartGold
     // start lighter. Until either is set, AUTO.)
@@ -2078,10 +2109,6 @@ inline std::vector<Setting> SettingsList()
     // (A PC, and the Android app: no BORDERLESS FULLSCREEN, WORLD ON GPU or STICK TOUCH CURSOR
     // there, which is always full screen, draws the world with the processor and has a touch
     // screen.)
-    l.push_back({ "view", "SCREEN LAYOUT", { { "merged", "MERGED" }, { "hybrid", "HYBRID" }, { "side", "SIDE" }, { "vertical", "VERTICAL" }, { "top", "TOP" }, { "bottom", "BOTTOM" } }, "merged",
-                  "MERGED: THE ONE WIDESCREEN PICTURE. THE OTHERS SHOW THE TWO DS SCREENS LAID OUT AS ON OTHER EMULATORS." });
-    l.push_back({ "large_screen", "LARGE SCREEN", { { "auto", "AUTO" }, { "top", "TOP" }, { "bottom", "BOTTOM" } }, "auto",
-                  "FOR THE LAYOUTS WITH A LARGE AND A SMALL SCREEN: WHICH ONE IS LARGE. AUTO FOLLOWS WHAT THE GAME IS DOING." });
     l.push_back({ "fps60", "60 FPS", onOff, "1", "ON: THE 3D WORLD GETS IN-BETWEEN FRAMES AND MOVES AT 60 FRAMES A SECOND (THE GAMES DRAW IT AT 30). OFF: 30 AS ON A DS." });
     l.push_back({ "fullscreen", "BORDERLESS FULLSCREEN", onOff, "1", "ON: FILLS YOUR SCREEN AS A BORDERLESS WINDOW AT ITS OWN RESOLUTION. SWITCHING TO OTHER WINDOWS IS INSTANT. F11 DOES THE SAME." });
 #endif

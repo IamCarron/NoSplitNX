@@ -27,6 +27,7 @@
 #include "fast_forward_audio.h"
 #include "state_file.h"
 #include "hack_names.h"
+#include "ff_music_gba.h"
 extern "C" {
 #include "pokedaisy/pk_wide.h"
 }
@@ -36,11 +37,15 @@ extern "C" {
 #include "embed.h"
 #include "controls.h"
 #include "auto_state.h"
-// Cheats (CHEATS in the pause menu): Fulldex's, from its frontend folder (on the include path when
+// Cheats (CHEATS in the pause menu): from frontend folder (on the include path when
 // built into it). All off until the player turns one on.
 #if __has_include("gba_cheats.h")
 #include "gba_cheats.h"
 #define GBAW_CHEATS 1
+#endif
+#ifdef GBAW_CHEATS
+#include <mgba/core/cheats.h>
+#include <mgba/internal/gba/cheats.h>
 #endif
 // (The launcher has stb_image too: this one's kept to this file.)
 #define STB_IMAGE_STATIC
@@ -53,6 +58,7 @@ extern "C" {
 #include "third_party/stb_image.h"
 
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -61,6 +67,7 @@ extern "C" {
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 #include <condition_variable>
@@ -172,6 +179,16 @@ const std::vector<Setting>& SettingsList()
         { "wild_encounters", "WILD ENCOUNTERS",
           { { "100", "NORMAL" }, { "75", "75%" }, { "50", "50%" }, { "25", "25%" }, { "0", "OFF" } }, "100",
           "HOW MANY WILD POKEMON APPEAR IN GRASS, CAVES AND WATER. FISHING, SWEET SCENT AND SCRIPTED BATTLES STAY AS THEY ARE." },
+        { "no_hms", "NO HMS NEEDED", onOff, "0",
+          "CUT, SURF, STRENGTH, ROCK SMASH, WATERFALL AND DIVE WORK ONCE YOU HAVE THEIR BADGE, WITHOUT A POKEMON THAT KNOWS "
+          "THEM: THE FIRST POKEMON THAT ISN'T AN EGG DOES IT. ONE THAT KNOWS THE MOVE STILL GOES FIRST." },
+        { "exp_share", "EXP SHARE", { { "0", "OFF" }, { "1", "SPLIT" }, { "2", "FULL EXP" } }, "0",
+          "THE WHOLE PARTY GETS EXP FROM A WIN, NOT ONLY THE POKEMON THAT FOUGHT. SPLIT SHARES IT OUT; FULL EXP GIVES EACH "
+          "THE EXP ONE POKEMON ALONE WOULD GET. EGGS AND FAINTED POKEMON GET NONE." },
+        { "level_cap", "LEVEL CAP", onOff, "0",
+          "NO POKEMON GOES PAST THE TOP LEVEL OF THE NEXT GYM LEADER'S TEAM, AND WITH ALL EIGHT BADGES THE CHAMPION'S. THE ORIGINAL GAMES ONLY." },
+        { "shiny_alert", "SHINY ALERT", onOff, "1",
+          "A MESSAGE WHEN A SHINY POKEMON COMES OUT AGAINST YOU IN A BATTLE, SO YOU DON'T MISS ITS SPARKLE." },
         { "shiny_odds", "SHINY ODDS",
           { { "8192", "NORMAL" }, { "4096", "1 IN 4096" }, { "1024", "1 IN 1024" }, { "512", "1 IN 512" }, { "128", "1 IN 128" } }, "8192",
           "HOW OFTEN A WILD POKEMON APPEARS SHINY. POKEMON ALREADY CAUGHT DO NOT CHANGE." },
@@ -691,12 +708,17 @@ struct App
     // PokeDaisy WIDE (pokedaisy/): dynamic widescreen rebuild, GB/GBC wide, Rewind, Companion, HUD & Quick Menu.
     bool pkWide = false;
     // GBA Gameplay options (gameplay.h), Day/Night tint and Following Pokemon (follower_hgss.h).
-    std::vector<GbaGameplay::Write> gpText, gpTms;
-    bool gpTextOn = false, gpTmsOn = false, gpField = false;
+    std::vector<GbaGameplay::Write> gpText, gpTms, gpHm;
+    GbaGameplay::ExpShareSites gpExp;
+    std::vector<GbaGameplay::CapSite> gpCap;
+    bool gpTextOn = false, gpTmsOn = false, gpHmOn = false, gpExpFullOn = false, gpField = false;
+    int gpCapOn = 0, gpCapTick = 0;
     uint32_t gpWild = 0;
     int gpState = 0;
     std::string gpGameCode;
     GbaGameplay::ShinyRoller shiny;
+    uint32_t shinyAlertPid = 0;
+    bool shinyAlerted = false;
     float tintNow[3] = { 256, 256, 256 };
     int tintSent[3] = { 256, 256, 256 }, tintFrames = 0;
     std::unique_ptr<HgssFollow::Source> follow;
@@ -785,6 +807,99 @@ struct App
     GbaCheats::Engine cheats;
     CheatBus cheatBus;
     std::string cheatsFile; // which are on: <cheats folder>/<game>-on.txt
+    struct UserCheat { std::string name; std::vector<std::string> lines; struct mCheatSet* set = nullptr; };
+    std::vector<UserCheat> userCheats;
+    std::string userCheatsFile;
+    int UserCheatsOn() const { int n = 0; for (const UserCheat& u : userCheats) n += u.set && u.set->enabled; return n; }
+    int CheatsOn() const { return cheats.OnCount() + UserCheatsOn(); }
+    bool CheatsShown() const { return cheats.Active() || !userCheats.empty(); }
+    static bool ReadTextFile(const std::string& path, std::string& out)
+    {
+        FILE* f = fopen(path.c_str(), "rb");
+        if (!f) return false;
+        out.clear();
+        char buf[4096];
+        size_t got;
+        while ((got = fread(buf, 1, sizeof buf, f)) > 0 && out.size() < (1u << 20)) out.append(buf, got);
+        fclose(f);
+        return true;
+    }
+    void LoadUserCheats(const std::string& folder, const std::string& romPath, const std::string& code)
+    {
+        userCheats.clear();
+        std::string stem = romPath;
+        const size_t slash = stem.find_last_of("/\\");
+        if (slash != std::string::npos) stem = stem.substr(slash + 1);
+        const size_t dot = stem.rfind('.');
+        if (dot != std::string::npos) stem = stem.substr(0, dot);
+        std::string text, from;
+        std::vector<std::string> files = { folder + "/" + stem + ".txt", folder + "/" + code + ".txt" };
+        const std::string altFolder = GbaCheats::FolderFor(saves);
+        if (!altFolder.empty() && altFolder != folder)
+            for (const std::string& name : { stem, code }) files.push_back(altFolder + "/" + name + ".txt");
+        for (const std::string& file : files)
+            if (!code.empty() && ReadTextFile(file, text)) { from = file; break; }
+        if (from.empty()) return;
+        auto isCode = [](const std::string& l) {
+            int hex = 0;
+            for (char c : l)
+            {
+                if (isxdigit((unsigned char)c)) hex++;
+                else if (c != ' ' && c != ':' && c != '\t' && c != '-') return false;
+            }
+            return hex >= 12;
+        };
+        size_t at = 0;
+        while (at <= text.size())
+        {
+            size_t end = text.find('\n', at);
+            if (end == std::string::npos) end = text.size();
+            std::string l = text.substr(at, end - at);
+            at = end + 1;
+            while (!l.empty() && (l.back() == '\r' || l.back() == ' ' || l.back() == '\t')) l.pop_back();
+            size_t lead = 0;
+            while (lead < l.size() && (l[lead] == ' ' || l[lead] == '\t')) lead++;
+            l = l.substr(lead);
+            if (l.empty() || l[0] == '#') continue;
+            if (isCode(l))
+            {
+                if (userCheats.empty()) userCheats.push_back({ "CODE" });
+                userCheats.back().lines.push_back(l);
+            }
+            else userCheats.push_back({ l });
+        }
+        userCheats.erase(std::remove_if(userCheats.begin(), userCheats.end(), [](const UserCheat& u) { return u.lines.empty(); }), userCheats.end());
+        struct mCheatDevice* device = userCheats.empty() ? nullptr : core->cheatDevice(core);
+        if (!device) { userCheats.clear(); return; }
+        std::set<std::string> on;
+        if (ReadTextFile(userCheatsFile, text))
+            for (size_t a = 0; a < text.size();)
+            {
+                size_t e = text.find('\n', a);
+                if (e == std::string::npos) e = text.size();
+                std::string n = text.substr(a, e - a);
+                while (!n.empty() && n.back() == '\r') n.pop_back();
+                if (!n.empty()) on.insert(n);
+                a = e + 1;
+            }
+        for (UserCheat& u : userCheats)
+        {
+            u.set = device->createSet(device, u.name.c_str());
+            bool ok = true;
+            for (const std::string& l : u.lines) ok = mCheatAddLine(u.set, l.c_str(), GBA_CHEAT_AUTODETECT) && ok;
+            u.set->enabled = on.count(u.name) > 0;
+            mCheatAddSet(device, u.set);
+            if (!ok) fprintf(stderr, "[gba] cheat %s: a line of its code was not understood\n", u.name.c_str());
+        }
+        fprintf(stderr, "[gba] custom cheats: %d from %s, %d on\n", (int)userCheats.size(), from.c_str(), UserCheatsOn());
+    }
+    bool SaveUserCheats() const
+    {
+        FILE* f = fopen(userCheatsFile.c_str(), "wb");
+        if (!f) return false;
+        for (const UserCheat& u : userCheats) if (u.set && u.set->enabled) fprintf(f, "%s\n", u.name.c_str());
+        return fclose(f) == 0;
+    }
 #endif
     // After a menu closes, the game gets no keys until all are let go (Enter or A choosing in
     // the pause menu would otherwise press the game's START or A).
@@ -957,6 +1072,9 @@ struct App
 
     bool ffWas = false;
     FastForwardAudio ffAudio; // sound made while fast forwarding, played at its own speed
+    GbaFfMusic::Renderer ffMusic;
+    GbaFfMusic::Player ffPlayer;
+    uint32_t ffKey = 0, ffKeyAt = 0;
     void Sound(bool queue, bool ff = false)
     {
         if (!core) return;
@@ -971,6 +1089,7 @@ struct App
         const double queued = SDL_GetQueuedAudioSize(audio);
         const double deviceBytes = have.samples * 4.0;
         const double target = std::max(frameBytes * 4, deviceBytes * 2);
+        if (!ff) ffPlayer.key = 0;
         if (ff != ffWas)
         {
             // (Letting go drops what waited to be heard; the short device queue plays on.)
@@ -989,7 +1108,24 @@ struct App
         mAudioResamplerSetDestination(&resampler, &audioOut, have.freq * (1 + nudge));
         mAudioResamplerProcess(&resampler);
         size_t n = mAudioBufferRead(&audioOut, audioTmp.data(), audioTmp.size() / 2);
-        if (ff)
+        std::shared_ptr<const GbaFfMusic::Clip> clip;
+        bool waitClip = false;
+        if (ff && queue && !game.isGb && ffMusic.Supported() && ffKey)
+        {
+            clip = ffMusic.Get(ffKey);
+            waitClip = !clip && ffMusic.WillHave(ffKey);
+        }
+        if (clip)
+        {
+            const int want = (int)std::max(0.0, (target * 1.5 - queued) / 4);
+            if (ffPlayer.key != ffKey || ffPlayer.clip != clip)
+                ffPlayer.Begin(clip, ffKey, (size_t)((uint64_t)(SDL_GetTicks() - ffKeyAt) * (uint64_t)have.freq / 1000));
+            n = (size_t)std::min(want, (int)(audioTmp.size() / 2));
+            ffPlayer.Fill(audioTmp.data(), (int)n, std::max(0, std::min(256, set.Int("volume") * 256 / 100)));
+        }
+        else if (waitClip)
+            n = 0;
+        else if (ff)
         {
             // Fast forward: the sound at its own speed and pitch, a stretch at a time, never more
             // than about two seconds behind the picture (FastForwardAudio). The device's queue is
@@ -1105,12 +1241,18 @@ struct App
         companion.Start(core, sold.data(), sold.size(), soldCrc, g.isGb, data, set.Get("language"), set.Get("rewind") != "0");
         gpText.clear();
         gpTms.clear();
-        gpTextOn = gpTmsOn = false;
+        gpHm.clear();
+        gpExp = {};
+        gpCap.clear();
+        gpTextOn = gpTmsOn = gpHmOn = gpExpFullOn = false;
+        gpCapOn = gpCapTick = 0;
         gpWild = 0;
         gpState = 0;
         gpField = false;
         gpGameCode = g.isGb ? std::string() : Games::Header(sold, 0xAC, 4);
         shiny = {};
+        shinyAlertPid = 0;
+        shinyAlerted = false;
         tintNow[0] = tintNow[1] = tintNow[2] = 256.0f;
         tintSent[0] = tintSent[1] = tintSent[2] = 256;
         tintFrames = 0;
@@ -1120,28 +1262,51 @@ struct App
         followToldNone = false;
         followTick = 0;
         pk_follower_set(nullptr, nullptr);
+        ffKey = 0;
+        ffKeyAt = 0;
+        ffPlayer = GbaFfMusic::Player();
         if (!g.isGb)
         {
             gpText = GbaGameplay::InstantText(rom);
             gpTms = GbaGameplay::ReusableTms(rom);
+            gpExp = GbaGameplay::ExpShare(rom);
+            gpCap = GbaGameplay::LevelCapSites(rom, gpExp.getexp);
+            gpHm = GbaGameplay::HmFree(rom);
             gpWild = GbaGameplay::WildSwitch(rom);
             gpField = pk_field_configure(soldCrc) != 0;
             if (gpField && gpWild) pk_field_wild(gpWild, WildKeep() < 100);
             ApplyGameplay();
-            fprintf(stderr, "[gba] gameplay: text=%zu tms=%zu wild=%08X field=%d\n",
-                    gpText.size(), gpTms.size(), gpWild, (int)gpField);
+            if (audio)
+            {
+                char sub[24];
+                snprintf(sub, sizeof sub, "/ffmusic/%08x", (unsigned)doCrc32(rom.data(), rom.size()));
+                Games::MakeDir(data + "/ffmusic");
+                Games::MakeDir(data + sub);
+                ffMusic.Start(rom, have.freq, data + sub);
+            }
+            fprintf(stderr, "[gba] gameplay: text=%zu tms=%zu hm=%zu exp=%X cap=%zu wild=%08X field=%d\n",
+                    gpText.size(), gpTms.size(), gpHm.size(), gpExp.sentPokes, gpCap.size(), gpWild, (int)gpField);
         }
         fprintf(stderr, "[gba] pk_wide: %s (platform=%s, patch='%s', crc=%08X)\n",
                 pkWide ? "active" : "none", g.isGb ? "GB/GBC" : "GBA", g.patch.c_str(), (unsigned)soldCrc);
 #ifdef GBAW_CHEATS
-        cheatBus.core = core;
-        const std::string cdir = cheatsDir.empty() ? GbaCheats::FolderFor(saves) : cheatsDir;
-        cheatsFile = cdir + "/" + g.key + "-on.txt";
-        // (Test scripts play test builds of the games, which no one else has: taken as known.)
-        if (cheats.Start(cheatBus, Games::Header(rom, 0xAC, 4), rom.size() > 0xBC ? rom[0xBC] : 0, g.known || testMode))
+        if (!g.isGb)
         {
-            cheats.Load(cheatsFile);
-            fprintf(stderr, "[gba] cheats: %s, %d on\n", cheats.GameName(), cheats.OnCount());
+            cheatBus.core = core;
+            const std::string cdir = cheatsDir.empty() ? GbaCheats::FolderFor(saves) : cheatsDir;
+            cheatsFile = cdir + "/" + g.key + "-on.txt";
+            // (Test scripts play test builds of the games, which no one else has: taken as known.)
+            if (cheats.Start(cheatBus, Games::Header(rom, 0xAC, 4), rom.size() > 0xBC ? rom[0xBC] : 0, g.known || testMode))
+            {
+                cheats.Load(cheatsFile);
+                fprintf(stderr, "[gba] cheats: %s, %d on\n", cheats.GameName(), cheats.OnCount());
+            }
+            userCheatsFile = cdir + "/" + g.key + "-codes-on.txt";
+            LoadUserCheats(cdir, g.rom, Games::Header(rom, 0xAC, 4));
+        }
+        else
+        {
+            userCheats.clear();
         }
         CheatsToHost();
 #endif
@@ -1195,9 +1360,16 @@ struct App
         followState = 0;
         pk_follower_set(nullptr, nullptr);
         pk_tint_set(core, 256, 256, 256);
+        ffMusic.Stop();
+        ffPlayer = GbaFfMusic::Player();
+        ffKey = 0;
         gpText.clear();
         gpTms.clear();
-        gpTextOn = gpTmsOn = gpField = false;
+        gpHm.clear();
+        gpExp = {};
+        gpCap.clear();
+        gpTextOn = gpTmsOn = gpHmOn = gpExpFullOn = gpField = false;
+        gpCapOn = gpCapTick = 0;
         gpWild = 0;
         gpState = 0;
         companion.Shutdown(core);
@@ -1320,7 +1492,7 @@ struct App
         }
         const bool ok = mCoreLoadStateNamed(core, vf, SAVESTATE_RTC);
         vf->close(vf);
-        if (ok) { narrowCheckUntil = gameFrames + 600; bothBlackFrames = 0; shiny.Reset(); }
+        if (ok) { narrowCheckUntil = gameFrames + 600; bothBlackFrames = 0; shiny.Reset(); shinyAlertPid = 0; shinyAlerted = false; gpCapOn = 0; ffKey = 0; ffPlayer = GbaFfMusic::Player(); }
         if (ok) companion.OnReset(core);
         if (ok && (DynamicWide1x() || ZoomOn()))
         {
@@ -1693,6 +1865,8 @@ struct App
         {
             if (!strcmp(key, "day_night") || !strcmp(key, "follower") ||
                 !strcmp(key, "instant_text") || !strcmp(key, "reusable_tms") ||
+                !strcmp(key, "no_hms") || !strcmp(key, "exp_share") ||
+                !strcmp(key, "level_cap") || !strcmp(key, "shiny_alert") ||
                 !strcmp(key, "run_indoors") || !strcmp(key, "wild_encounters") ||
                 !strcmp(key, "shiny_odds") || !strcmp(key, "battle_speed") ||
                 !strcmp(key, "text_speed") || !strcmp(key, "bike_speed") || !strcmp(key, "surf_speed"))
@@ -1701,9 +1875,16 @@ struct App
         }
         if (!strcmp(key, "instant_text")) return !gpText.empty();
         if (!strcmp(key, "reusable_tms")) return !gpTms.empty();
+        if (!strcmp(key, "no_hms")) return !gpHm.empty();
+        if (!strcmp(key, "level_cap")) return !gpCap.empty() && CapLevels() != nullptr;
+        if (!strcmp(key, "exp_share"))
+        {
+            uint32_t party = 0, sb1 = 0, inb = 0; bool st = false, van = false;
+            return gpExp.sentPokes != 0 && companion.GameplayAddrs(party, sb1, inb, st, van) && van;
+        }
         if (!strcmp(key, "run_indoors")) return gpField && gpGameCode.size() == 4 && gpGameCode[0] == 'B';
         if (!strcmp(key, "wild_encounters")) return gpField && gpWild != 0;
-        if (!strcmp(key, "shiny_odds"))
+        if (!strcmp(key, "shiny_odds") || !strcmp(key, "shiny_alert"))
         {
             uint32_t e = 0, sb2 = 0, inb = 0; bool st = false;
             return companion.ShinyAddrs(gpGameCode, e, sb2, st, inb);
@@ -1717,11 +1898,35 @@ struct App
     }
     bool AnyGameplayOffered() const
     {
-        static const char* const keys[] = { "instant_text", "reusable_tms", "run_indoors", "wild_encounters",
-                                            "shiny_odds", "battle_speed", "text_speed", "bike_speed", "surf_speed" };
+        static const char* const keys[] = { "instant_text", "reusable_tms", "no_hms", "exp_share", "level_cap",
+                                            "shiny_alert", "run_indoors", "wild_encounters", "shiny_odds",
+                                            "battle_speed", "text_speed", "bike_speed", "surf_speed" };
         for (const char* k : keys)
             if (GameplayOffered(k)) return true;
         return false;
+    }
+    const int* CapLevels() const
+    {
+        static const int frlg[9] = { 14, 21, 24, 29, 43, 43, 47, 50, 63 };
+        static const int em[9]   = { 15, 19, 24, 29, 31, 33, 42, 46, 58 };
+        static const int rs[9]   = { 15, 18, 23, 28, 31, 34, 42, 43, 58 };
+        uint32_t party = 0, sb1 = 0, inb = 0; bool st = false, van = false;
+        if (gpGameCode.size() != 4 || !companion.GameplayAddrs(party, sb1, inb, st, van) || !van) return nullptr;
+        const std::string g = gpGameCode.substr(0, 3);
+        return (g == "BPR" || g == "BPG") ? frlg : g == "BPE" ? em : (g == "AXV" || g == "AXP") ? rs : nullptr;
+    }
+    int Badges() const
+    {
+        uint32_t party = 0, sb1Ptr = 0, inb = 0; bool st = false, van = false;
+        if (!core || gpGameCode.size() != 4 || !companion.GameplayAddrs(party, sb1Ptr, inb, st, van)) return -1;
+        const std::string g = gpGameCode.substr(0, 3);
+        const uint32_t flags = g == "BPE" ? 0x1270 : (g == "AXV" || g == "AXP") ? 0x1220 : 0xEE0;
+        const int first = g == "BPE" ? 0x867 : (g == "AXV" || g == "AXP") ? 0x807 : 0x820;
+        const uint32_t sb1 = st ? sb1Ptr : core->busRead32(core, sb1Ptr);
+        if (sb1 < 0x02000000 || sb1 > 0x0203F000) return -1;
+        int n = 0;
+        for (int f = first; f < first + 8; f++) n += (core->busRead8(core, sb1 + flags + f / 8) >> (f % 8)) & 1;
+        return n;
     }
     int WildKeep() const { return gpWild ? std::max(0, std::min(100, atoi(set.Get("wild_encounters").c_str()))) : 100; }
     void ApplyGameplay()
@@ -1738,6 +1943,63 @@ struct App
         };
         put(gpText, set.Get("instant_text") == "1", gpTextOn);
         put(gpTms, set.Get("reusable_tms") == "1", gpTmsOn);
+        put(gpHm, set.Get("no_hms") == "1", gpHmOn);
+        put(gpExp.full, set.Get("exp_share") == "2" && GameplayOffered("exp_share"), gpExpFullOn);
+        if (set.Get("level_cap") != "1" && gpCapOn != 0)
+        {
+            for (const auto& w : GbaGameplay::LevelCapWrites(gpCap, 100))
+                for (size_t k = 0; k < w.orig.size(); k++) core->rawWrite8(core, w.addr + (uint32_t)k, -1, w.orig[k]);
+            gpCapOn = 0;
+        }
+    }
+    void ExpShareFrame()
+    {
+        if (!gpExp.sentPokes || !GameplayOffered("exp_share")) return;
+        const std::string mode = set.Get("exp_share");
+        if (mode != "1" && mode != "2") return;
+        uint32_t party = 0, sb1 = 0, inb = 0; bool st = false, van = false;
+        if (!companion.GameplayAddrs(party, sb1, inb, st, van)) return;
+        uint8_t mask = 0;
+        for (int i = 0; i < 6; i++)
+        {
+            const uint32_t m = party + 100u * (uint32_t)i;
+            const uint8_t f = (uint8_t)core->busRead8(core, m + 0x13);
+            if ((f & 2) && !(f & 4) && core->busRead16(core, m + 0x56) != 0) mask |= (uint8_t)(1u << i);
+        }
+        core->busWrite8(core, gpExp.sentPokes, mask);
+        core->busWrite8(core, gpExp.sentPokes + 1, mask);
+    }
+    void LevelCapFrame()
+    {
+        if (gpCap.empty() || ++gpCapTick % 60) return;
+        int want = 0;
+        if (set.Get("level_cap") == "1" && GameplayOffered("level_cap"))
+        {
+            const int b = Badges();
+            if (b >= 0) want = CapLevels()[std::min(b, 8)];
+        }
+        if (want == gpCapOn) return;
+        for (const auto& w : want ? GbaGameplay::LevelCapWrites(gpCap, want) : GbaGameplay::LevelCapWrites(gpCap, 100))
+            for (size_t k = 0; k < w.value.size(); k++) core->rawWrite8(core, w.addr + (uint32_t)k, -1, want ? w.value[k] : w.orig[k]);
+        fprintf(stderr, "[gba] level cap: %d (badges %d)\n", want, Badges());
+        gpCapOn = want;
+    }
+    void ShinyAlertFrame()
+    {
+        if (set.Get("shiny_alert") == "0") return;
+        uint32_t enemy = 0, sb2 = 0, inb = 0; bool st = false;
+        if (!companion.ShinyAddrs(gpGameCode, enemy, sb2, st, inb)) return;
+        if (!(core->busRead8(core, inb) & 2)) { shinyAlerted = false; shinyAlertPid = 0; return; }
+        if (shinyAlerted) return;
+        const uint32_t pid = core->busRead32(core, enemy), ot = core->busRead32(core, enemy + 4);
+        if ((!pid && !ot) || pid == shinyAlertPid) return;
+        shinyAlertPid = pid;
+        if (((ot >> 16) ^ (ot & 0xFFFF) ^ (pid >> 16) ^ (pid & 0xFFFF)) < 8)
+        {
+            shinyAlerted = true;
+            Toast("A SHINY POKEMON!", 4000);
+            fprintf(stderr, "[gba] shiny alert: %08x\n", pid);
+        }
     }
     void ShinyFrame()
     {
@@ -1903,7 +2165,13 @@ struct App
         core->runFrame(core);
         if (!game.isGb && gpField)
             gpState = pk_field_state(core, set.Get("run_indoors") == "1" ? 1 : 0, WildKeep());
-        if (!game.isGb) ShinyFrame();
+        if (!game.isGb)
+        {
+            ShinyFrame();
+            ExpShareFrame();
+            ShinyAlertFrame();
+            LevelCapFrame();
+        }
         ZoomFrame(shown);
         if (!game.isGb && shown)
         {
@@ -1918,6 +2186,12 @@ struct App
         if (raReady && ra->frame) ra->frame(ra->ud);
         autoStatePlayed = true;
 #endif
+        if (!game.isGb && ffMusic.Supported())
+        {
+            const uint32_t k = GbaFfMusic::CurrentKey(core);
+            if (k != ffKey) { ffKey = k; ffKeyAt = SDL_GetTicks(); }
+            if (k && set.Get("ff_mute") == "0") ffMusic.Request(k);
+        }
         Sound(sound, ff);
         fpsFrames++;
         gameFrames++;
@@ -1981,11 +2255,14 @@ struct App
 #ifdef GBAW_CHEATS
         if (pausePage == P_CHEATS)
         {
-            for (int i = 0; i < GbaCheats::COUNT; i++)
-            {
-                if (cheats.Has(i)) pause.items.push_back({ GbaCheats::About(i).name, cheats.On(i) ? "ON" : "OFF" });
-                else pause.items.push_back({ GbaCheats::About(i).name, "-", true });
-            }
+            if (cheats.Active())
+                for (int i = 0; i < GbaCheats::COUNT; i++)
+                {
+                    if (cheats.Has(i)) pause.items.push_back({ GbaCheats::About(i).name, cheats.On(i) ? "ON" : "OFF" });
+                    else pause.items.push_back({ GbaCheats::About(i).name, "-", true });
+                }
+            for (const UserCheat& u : userCheats)
+                pause.items.push_back({ u.name, u.set && u.set->enabled ? "ON" : "OFF" });
             pause.items.push_back({ "BACK", "" });
             return;
         }
@@ -1994,7 +2271,7 @@ struct App
         {
             static const char* const display[] = { "widescreen", "fullscreen", "scaling", "hd_filter", "lcd", "colour", "zoom", "zoom_text", "day_night", "follower", "show_fps" };
             static const char* const sound[] = { "volume", "ff_mute" };
-            static const char* const gameplay[] = { "instant_text", "reusable_tms", "run_indoors", "wild_encounters", "shiny_odds", "battle_speed", "text_speed", "bike_speed", "surf_speed" };
+            static const char* const gameplay[] = { "instant_text", "reusable_tms", "no_hms", "exp_share", "level_cap", "shiny_alert", "shiny_odds", "run_indoors", "wild_encounters", "battle_speed", "text_speed", "bike_speed", "surf_speed" };
             static const char* const controls[] = { "gba_start", "buttons", "ff_speed", "fast_button", "auto_state", "auto_resume" };
             const char* const* keys = pausePage == P_DISPLAY ? display : pausePage == P_SOUND ? sound : pausePage == P_GAMEPLAY ? gameplay : controls;
             const int count = pausePage == P_DISPLAY ? (int)(sizeof(display) / sizeof(*display))
@@ -2066,18 +2343,18 @@ struct App
         pause.items.push_back({ "SETTINGS", "" });
 #endif
 #ifdef GBAW_CHEATS
-        if (cheats.Active())
+        if (CheatsShown())
         {
+            const int nOn = CheatsOn();
 #ifdef GBAW_EMBEDDED
             if (uiHost)
             {
-                const int nOn = cheats.OnCount();
                 const std::string val = nOn == 1 ? std::string("1 ENABLED") : nOn ? std::to_string(nOn) + " ACTIVE" : "";
                 pause.items.push_back({ "CHEATS", val, true });
             }
             else
 #endif
-                pause.items.push_back({ "CHEATS", cheats.OnCount() ? std::to_string(cheats.OnCount()) + " ON" : "" });
+                pause.items.push_back({ "CHEATS", nOn ? std::to_string(nOn) + " ON" : "" });
         }
 #endif
 #ifdef GBAW_EMBEDDED
@@ -2211,10 +2488,18 @@ struct App
 #endif
 
 #ifdef GBAW_CHEATS
-    // The achievements host is told whether any cheat is on (achievements pause while one is).
+    bool GameplayCheatsOn() const
+    {
+        const int odds = atoi(set.Get("shiny_odds").c_str());
+        return set.Get("no_hms") == "1" || set.Get("exp_share") == "1" || set.Get("exp_share") == "2" ||
+               set.Get("level_cap") == "1" || (odds > 0 && odds < 8192) ||
+               set.Get("reusable_tms") == "1" || set.Get("instant_text") == "1" ||
+               set.Get("run_indoors") == "1" || WildKeep() < 100;
+    }
+    // The achievements host is told whether any cheat or gameplay modifier is on (achievements pause while one is).
     void CheatsToHost()
     {
-        if (ra && ra->cheats) ra->cheats(ra->ud, cheats.OnCount() > 0 ? 1 : 0);
+        if (ra && ra->cheats) ra->cheats(ra->ud, (CheatsOn() > 0 || GameplayCheatsOn()) ? 1 : 0);
     }
     // CHEATS: a row a cheat (A, or left and right, turns it on or off: kept at once), then BACK.
     void CheatsInput(const MenuIn& in)
@@ -2235,8 +2520,21 @@ struct App
         }
         if (!in.accept && !in.left && !in.right) return;
         const int i = pause.selected;
+        const int builtin = cheats.Active() ? GbaCheats::COUNT : 0;
+        if (i >= builtin)
+        {
+            const int ui = i - builtin;
+            if (ui < 0 || ui >= (int)userCheats.size() || !userCheats[ui].set) return;
+            userCheats[ui].set->enabled = !userCheats[ui].set->enabled;
+            pause.items[i].value = userCheats[ui].set->enabled ? "ON" : "OFF";
+            if (!SaveUserCheats()) Toast("COULDN'T SAVE THE CHEATS");
+            CheatsToHost();
+            fprintf(stderr, "[gba] custom cheat %s %s\n", userCheats[ui].name.c_str(), userCheats[ui].set->enabled ? "on" : "off");
+            return;
+        }
         if (i < 0 || i >= GbaCheats::COUNT || !cheats.Has(i)) return;
         cheats.Set(i, !cheats.On(i));
+        pause.items[i].value = cheats.On(i) ? "ON" : "OFF";
         if (!cheats.Save(cheatsFile)) Toast("COULDN'T SAVE THE CHEATS");
         CheatsToHost();
         fprintf(stderr, "[gba] cheat %s %s\n", GbaCheats::About(i).name, cheats.On(i) ? "on" : "off");
@@ -2245,7 +2543,7 @@ struct App
 
 #ifdef GBAW_EMBEDDED
     // DISPLAY, SOUND and CONTROLS: a row a setting (left and right, or A, change it: kept at once,
-    // in Fulldex's settings too), then BACK to SETTINGS (or root in standalone), selecting its row.
+    // in settings too), then BACK to SETTINGS (or root in standalone), selecting its row.
     void SettingsPageInput(const MenuIn& in)
     {
         const int n = (int)pause.items.size();
@@ -2308,7 +2606,12 @@ struct App
             if (want != full) SDL_SetWindowFullscreen(win, want ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
         }
         if (!strcmp(s.key, "volume")) SetVolume();
-        if (!strcmp(s.key, "instant_text") || !strcmp(s.key, "reusable_tms")) ApplyGameplay();
+        if (!strcmp(s.key, "instant_text") || !strcmp(s.key, "reusable_tms") ||
+            !strcmp(s.key, "no_hms") || !strcmp(s.key, "exp_share") || !strcmp(s.key, "level_cap"))
+            ApplyGameplay();
+#ifdef GBAW_CHEATS
+        if (pausePage == P_GAMEPLAY) CheatsToHost();
+#endif
         if (!strcmp(s.key, "zoom") && !ZoomOn()) { camera.Reset(); camera.level = 0; }
         if (!strcmp(s.key, "widescreen") || !strcmp(s.key, "zoom") || !strcmp(s.key, "zoom_text")) zoomRefresh = true;
         pause.items[i].value = set.Shown(s);
@@ -2453,6 +2756,11 @@ struct App
         {
             core->reset(core);
             shiny.Reset();
+            shinyAlertPid = 0;
+            shinyAlerted = false;
+            gpCapOn = 0;
+            ffKey = 0;
+            ffPlayer = GbaFfMusic::Player();
             camera.Reset();
             companion.OnReset(core);
             if (DynamicWide1x() || ZoomOn()) { pk_wide_jump(core, frame240.data()); zoomShown = false; }
@@ -2514,6 +2822,10 @@ struct App
                 if (want != full) SDL_SetWindowFullscreen(win, want ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
             }
             if (!strcmp(s.key, "volume")) SetVolume();
+            ApplyGameplay();
+#ifdef GBAW_CHEATS
+            CheatsToHost();
+#endif
         }
         if (in.back || in.menu || in.settings) screen = settingsBack;
     }
@@ -3005,8 +3317,11 @@ struct App
             {
                 title = "CHEATS";
                 const int i = pause.selected;
-                if (i >= 0 && i < GbaCheats::COUNT)
+                const int builtin = cheats.Active() ? GbaCheats::COUNT : 0;
+                if (i >= 0 && i < builtin)
                     hint = cheats.Has(i) ? GbaCheats::About(i).note : "NOT FOR THIS VERSION OF THE GAME";
+                else if (i >= builtin && i < builtin + (int)userCheats.size())
+                    hint = "A CHEAT FROM YOUR CHEATS FOLDER";
             }
 #endif
             else if (pausePage == P_DISPLAY || pausePage == P_SOUND || pausePage == P_GAMEPLAY || pausePage == P_CONTROLS)
@@ -3069,8 +3384,11 @@ struct App
                 {
                     title = "CHEATS";
                     hint = padLast ? "A: ON / OFF   B: BACK" : "ENTER: ON / OFF   ESC: BACK";
-                    if (sel >= 0 && sel < GbaCheats::COUNT)
+                    const int builtin = cheats.Active() ? GbaCheats::COUNT : 0;
+                    if (sel >= 0 && sel < builtin)
                         note = cheats.Has(sel) ? GbaCheats::About(sel).note : "NOT FOR THIS VERSION OF THE GAME";
+                    else if (sel >= builtin && sel < builtin + (int)userCheats.size())
+                        note = "A CHEAT FROM YOUR CHEATS FOLDER";
                 }
 #endif
                 else if (pausePage == P_RA)

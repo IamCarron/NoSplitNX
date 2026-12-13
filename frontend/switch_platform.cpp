@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 #include <dirent.h>
@@ -15,6 +16,7 @@
 #include <unistd.h>
 
 #include <switch.h>
+#include <zlib.h>
 
 #include "testrun.h"
 // (stb_image's code here, for the game list's pictures: only JPEG and PNG.)
@@ -1276,12 +1278,213 @@ static std::string SavePathFor(const Launcher::Game& g, const std::string& name)
 }
 static std::string SavePath(const Launcher::Game& g) { return SavePathFor(g, g.saveName); }
 
+// One-time ZIP ROM unpacking beside each .zip in roms/ and its subfolders, tracked in config/zips-unpacked.txt
+// so ROMs removed later are not extracted again while the .zip stays on the SD card.
+static uint16_t ZipLe16(const unsigned char* p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
+static uint32_t ZipLe32(const unsigned char* p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static bool ZipRomUnpack(const std::string& zip, std::string& made, std::string& why)
+{
+    made.clear();
+    why.clear();
+    FILE* f = fopen(zip.c_str(), "rb");
+    if (!f) { why = "cannot open it"; return false; }
+    auto fail = [&](const char* w) { fclose(f); why = w; return false; };
+    if (fseek(f, 0, SEEK_END) != 0) return fail("cannot read it");
+    const long len = ftell(f);
+    if (len < 22) return fail("not a zip");
+    const long tailLen = std::min(len, 22L + 65535L);
+    std::vector<unsigned char> tail((size_t)tailLen);
+    if (fseek(f, len - tailLen, SEEK_SET) != 0 || fread(tail.data(), 1, tail.size(), f) != tail.size())
+        return fail("cannot read it");
+    long e = tailLen - 22;
+    for (; e >= 0; e--) if (ZipLe32(&tail[(size_t)e]) == 0x06054b50u) break;
+    if (e < 0) return fail("not a zip");
+    const unsigned count = ZipLe16(&tail[(size_t)e + 10]);
+    const uint32_t cdSize = ZipLe32(&tail[(size_t)e + 12]), cdOff = ZipLe32(&tail[(size_t)e + 16]);
+    if (cdSize > (8u << 20) || (long)cdOff + (long)cdSize > len) return fail("not a zip this can read (zip64?)");
+    std::vector<unsigned char> cd(cdSize);
+    if (fseek(f, (long)cdOff, SEEK_SET) != 0 || fread(cd.data(), 1, cd.size(), f) != cd.size())
+        return fail("cannot read it");
+    const size_t zs = zip.find_last_of("/\\");
+    const std::string dir = zs == std::string::npos ? std::string(".") : zip.substr(0, zs);
+    int roms = 0;
+    auto add = [&](const std::string& t) { made += (made.empty() ? "" : "\n") + t; roms++; };
+    size_t at = 0;
+    for (unsigned i = 0; i < count; i++)
+    {
+        if (at + 46 > cd.size() || ZipLe32(&cd[at]) != 0x02014b50u) { why = "its list is damaged"; break; }
+        const unsigned method = ZipLe16(&cd[at + 10]), nameLen = ZipLe16(&cd[at + 28]);
+        const unsigned extraLen = ZipLe16(&cd[at + 30]), commentLen = ZipLe16(&cd[at + 32]);
+        const uint32_t crc = ZipLe32(&cd[at + 16]), csize = ZipLe32(&cd[at + 20]);
+        const uint32_t usize = ZipLe32(&cd[at + 24]), local = ZipLe32(&cd[at + 42]);
+        if (at + 46 + nameLen > cd.size()) { why = "its list is damaged"; break; }
+        std::string name((const char*)&cd[at + 46], nameLen);
+        at += 46 + nameLen + extraLen + commentLen;
+        if (name.empty() || name.back() == '/' || name.find("..") != std::string::npos) continue;
+        std::string low = name;
+        for (char& c : low) c = (char)tolower((unsigned char)c);
+        const auto hasExt = [&](const char* ext) {
+            const size_t el = strlen(ext);
+            return low.size() > el && low.compare(low.size() - el, el, ext) == 0;
+        };
+        std::string ext;
+        if (hasExt(".nds")) ext = ".nds";
+        else if (hasExt(".gba")) ext = ".gba";
+        else if (hasExt(".gbc")) ext = ".gbc";
+        else if (hasExt(".gb")) ext = ".gb";
+        else continue;
+        const size_t slash = name.find_last_of("/\\");
+        const std::string target = dir + "/" + (slash == std::string::npos ? name : name.substr(slash + 1));
+        if (FILE* there = fopen(target.c_str(), "rb")) { fclose(there); add(target); continue; }
+        {
+            std::string same;
+            if (DIR* dd = opendir(dir.c_str()))
+            {
+                while (dirent* de = readdir(dd))
+                {
+                    std::string on = de->d_name;
+                    for (char& c : on) c = (char)tolower((unsigned char)c);
+                    if (on.size() <= ext.size() || on.compare(on.size() - ext.size(), ext.size(), ext) != 0) continue;
+                    const std::string op = dir + "/" + de->d_name;
+                    struct stat ost;
+                    if (stat(op.c_str(), &ost) != 0 || !S_ISREG(ost.st_mode) || (uint64_t)ost.st_size != usize) continue;
+                    FILE* of = fopen(op.c_str(), "rb");
+                    if (!of) continue;
+                    std::vector<unsigned char> other(usize);
+                    const bool got = fread(other.data(), 1, other.size(), of) == other.size();
+                    fclose(of);
+                    if (got && (uint32_t)crc32(0L, other.data(), (uInt)other.size()) == crc) { same = op; break; }
+                }
+                closedir(dd);
+            }
+            if (!same.empty()) { add(same); continue; }
+        }
+        if (method != 0 && method != 8) { why = "squeezed in a way this cannot unpack (not deflate)"; continue; }
+        if (usize == 0 || usize > (1u << 30) || csize > (1u << 30)) { why = "a ROM in it is too large"; continue; }
+        unsigned char lh[30];
+        if (fseek(f, (long)local, SEEK_SET) != 0 || fread(lh, 1, 30, f) != 30 || ZipLe32(lh) != 0x04034b50u)
+        {
+            why = "it is damaged";
+            continue;
+        }
+        if (fseek(f, (long)local + 30 + ZipLe16(lh + 26) + ZipLe16(lh + 28), SEEK_SET) != 0)
+        {
+            why = "it is damaged";
+            continue;
+        }
+        std::vector<unsigned char> body(usize);
+        {
+            std::vector<unsigned char> packed(csize);
+            if (fread(packed.data(), 1, packed.size(), f) != packed.size()) { why = "it is cut short"; continue; }
+            if (method == 0)
+            {
+                if (csize != usize) { why = "it is damaged"; continue; }
+                body.swap(packed);
+            }
+            else
+            {
+                z_stream z = {};
+                if (inflateInit2(&z, -MAX_WBITS) != Z_OK) { why = "zlib error"; continue; }
+                z.next_in = packed.data();
+                z.avail_in = (uInt)packed.size();
+                z.next_out = body.data();
+                z.avail_out = (uInt)body.size();
+                const int rc = inflate(&z, Z_FINISH);
+                const uLong got = z.total_out;
+                inflateEnd(&z);
+                if (rc != Z_STREAM_END || got != usize) { why = "it is damaged"; continue; }
+            }
+        }
+        if ((uint32_t)crc32(0L, body.data(), (uInt)body.size()) != crc)
+        {
+            why = "it is damaged (its check failed)";
+            continue;
+        }
+        const std::string part = target + ".part";
+        FILE* o = fopen(part.c_str(), "wb");
+        if (!o) { why = "cannot write beside it"; continue; }
+        const bool wrote = fwrite(body.data(), 1, body.size(), o) == body.size();
+        if (fclose(o) != 0 || !wrote || rename(part.c_str(), target.c_str()) != 0)
+        {
+            remove(part.c_str());
+            why = "cannot write beside it";
+            continue;
+        }
+        add(target);
+    }
+    fclose(f);
+    if (roms) return true;
+    if (why.empty()) why = "no .nds or .gba in it";
+    return false;
+}
+
+static void UnpackZipRoms(const std::string& rootRomsDir, const std::string& doneFile)
+{
+    static std::set<std::string> zipsTried;
+    std::set<std::string> zipsDone;
+    if (FILE* df = fopen(doneFile.c_str(), "rb"))
+    {
+        char line[4096];
+        while (fgets(line, sizeof line, df))
+        {
+            std::string l = line;
+            while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+            if (!l.empty()) zipsDone.insert(l);
+        }
+        fclose(df);
+    }
+    std::vector<std::string> scanDirs = { rootRomsDir };
+    for (const std::string& sub : Launcher::SubFolders(rootRomsDir)) scanDirs.push_back(sub);
+    for (const std::string& d : scanDirs)
+    {
+        DIR* dir = opendir(d.c_str());
+        if (!dir) continue;
+        std::vector<std::string> zips;
+        while (dirent* e = readdir(dir))
+        {
+            std::string n = e->d_name, low = n;
+            for (char& c : low) c = (char)tolower((unsigned char)c);
+            if (low.size() >= 5 && low.compare(low.size() - 4, 4, ".zip") == 0) zips.push_back(n);
+        }
+        closedir(dir);
+        std::sort(zips.begin(), zips.end());
+        for (const std::string& n : zips)
+        {
+            const std::string zp = d + "/" + n;
+            if (!zipsTried.insert(zp).second) continue;
+            struct stat st;
+            if (stat(zp.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;
+            const std::string mark = zp + "\t" + std::to_string((unsigned long long)st.st_size);
+            if (zipsDone.count(mark)) continue;
+            std::string made, why;
+            if (ZipRomUnpack(zp, made, why))
+                fprintf(stderr, "[switch] zip %s: %s%s%s\n", n.c_str(), made.c_str(), why.empty() ? "" : "; not all: ", why.c_str());
+            else if (why != "no .nds or .gba in it")
+                fprintf(stderr, "[switch] zip %s: not unpacked: %s\n", n.c_str(), why.c_str());
+            if (why.empty() || why == "no .nds or .gba in it")
+            {
+                zipsDone.insert(mark);
+                if (FILE* df = fopen(doneFile.c_str(), "ab"))
+                {
+                    fprintf(df, "%s\n", mark.c_str());
+                    fclose(df);
+                }
+            }
+        }
+    }
+}
+
 // The games to choose from: rom.nds, or the ROMs in the program's folder (and its roms/ folder);
 // in the all-games program also those in the other folders of /switch (the one-game programs'
 // folders), each played with the save in its own folder's saves/ (SavePath), so that the two
 // kinds of download share a game's save.
 std::vector<Launcher::Game> FindGames(const std::string& dir, bool& ownFolder)
 {
+    const SwitchLayout::Paths paths = SwitchLayout::MakePaths(dir);
+    UnpackZipRoms(paths.roms, paths.config + "/zips-unpacked.txt");
     std::vector<Launcher::Game> games;
     Launcher::Game g;
     ownFolder = true;
@@ -1328,8 +1531,14 @@ std::vector<Launcher::Game> FindGames(const std::string& dir, bool& ownFolder)
     {
         std::map<std::string, std::vector<uint32_t>> art;
         const size_t before = games.size();
-        const SwitchLayout::Paths paths = SwitchLayout::MakePaths(dir);
         GbaGames::AddWithGbaFolder(paths.roms, paths.saves, games, art, paths.cache);
+        for (const std::string& sub : Launcher::SubFolders(paths.roms))
+        {
+            std::string leaf = SwitchLayout::Basename(sub);
+            for (char& c : leaf) c = (char)tolower((unsigned char)c);
+            if (leaf == "gba" || leaf == "gb" || leaf == "gbc") continue;
+            GbaGames::Add(sub, paths.saves, games, art, paths.cache);
+        }
         const std::string gbaApp = "sdmc:/switch/pokemon-gba-wide";
         struct stat st;
         if (dir != gbaApp && stat((gbaApp + "/roms").c_str(), &st) == 0)

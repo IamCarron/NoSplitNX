@@ -564,7 +564,8 @@ public:
     NDS(NDS&&) = delete;
     NDS& operator=(NDS&&) = delete;
 
-    static thread_local NDS* Current;
+    // ssrecomp: plain static rather than thread_local so Switch JIT memory helpers avoid soft-TLS calls.
+    static NDS* Current;
 protected:
     explicit NDS(NDSArgs&& args, int type, void* userdata) noexcept;
     virtual u32 GetSavestateConfig();

@@ -78,7 +78,7 @@ const s32 kIterationCycleMargin = 8;
 //
 // timings for GBA slot and wifi are set up at runtime
 
-thread_local NDS* NDS::Current = nullptr;
+NDS* NDS::Current = nullptr; // (ssrecomp: see NDS.h)
 
 NDS::NDS() noexcept :
     NDS(
@@ -222,6 +222,7 @@ void NDS::SetJITArgs(std::optional<JITArgs> args) noexcept
     if (args)
     { // If we want to turn the JIT on...
         JIT.SetJITArgs(*args);
+        if (!EnableJIT) JIT.Reset(); // (states loaded while it was off left its tables as they were)
     }
     else if (args.has_value() != EnableJIT)
     { // Else if we want to turn the JIT off, and it wasn't already off...
@@ -649,7 +650,7 @@ bool NDS::DoSavestate(Savestate* file)
         }
     }
 
-    file->VarArray(MainRAM, MainRAMMaxSize);
+    if (!file->MainRAMApart) file->VarArray(MainRAM, MainRAMMaxSize); // (ssrecomp: see Savestate)
     file->VarArray(SharedWRAM, SharedWRAMSize);
     file->VarArray(ARM7WRAM, ARM7WRAMSize);
 
@@ -769,7 +770,8 @@ bool NDS::DoSavestate(Savestate* file)
         Wifi.SetPowerCnt(PowerControl7 & 0x0002);
 
 #ifdef JIT_ENABLED
-        JIT.Reset();
+        // Only reset JIT tables when JIT is enabled; non-JIT copies (e.g. FfMusic) save ~12ms.
+        if (EnableJIT) JIT.Reset();
 #endif
     }
 

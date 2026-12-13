@@ -79,6 +79,13 @@
 #include "emuthread.h"
 #include "game_music.h"
 #include "config_lines.h"
+#include "thread_release.h"
+#include "ff_music.h"
+#include "gba_slot.h"
+#include "memory_link.h"
+#include "hm_anywhere.h"
+#include "exp_all.h"
+#include "ds_party_stats.h"
 #ifdef _WIN32
 #include <io.h>
 #endif
@@ -782,6 +789,12 @@ static bool ParseArgs(int argc, char** argv, Options& o)
 // orange in the evening), so it follows the computer's clock as on a real DS; the tests
 // use a fixed noon so their pictures do not depend on when they run.
 // SSR_CLOCK="YYYY-MM-DD HH:MM" overrides it.
+static int g_clockShift = 0;
+struct ClockShift { const char* name; int hours, months; };
+static const ClockShift kClockShifts[] = { { "REAL TIME", 0, 0 }, { "+6 HOURS", 6, 0 }, { "+12 HOURS", 12, 0 },
+    { "+18 HOURS", 18, 0 }, { "+1 DAY", 24, 0 }, { "+2 DAYS", 48, 0 }, { "+3 DAYS", 72, 0 }, { "+1 MONTH", 0, 1 },
+    { "+2 MONTHS", 0, 2 }, { "+3 MONTHS", 0, 3 } };
+static constexpr int kClockShiftCount = (int)(sizeof kClockShifts / sizeof kClockShifts[0]);
 static void SetClock(NDS& nds, bool fixed)
 {
     int y = 2026, mo = 1, d = 1, h = 12, mi = 0, sec = 0;
@@ -797,6 +810,17 @@ static void SetClock(NDS& nds, bool fixed)
         struct tm t = *localtime(&now);
         y = t.tm_year + 1900; mo = t.tm_mon + 1; d = t.tm_mday;
         h = t.tm_hour; mi = t.tm_min; sec = t.tm_sec;
+    }
+    if (!fixed && g_clockShift > 0 && g_clockShift < kClockShiftCount)
+    {
+        struct tm t{};
+        t.tm_year = y - 1900; t.tm_mon = mo - 1 + kClockShifts[g_clockShift].months; t.tm_mday = d;
+        t.tm_hour = h + kClockShifts[g_clockShift].hours; t.tm_min = mi; t.tm_sec = sec; t.tm_isdst = -1;
+        if (mktime(&t) != (time_t)-1)
+        {
+            y = t.tm_year + 1900; mo = t.tm_mon + 1; d = t.tm_mday; h = t.tm_hour; mi = t.tm_min; sec = t.tm_sec;
+        }
+        fprintf(stderr, "[clock] GAME CLOCK %s: the DS clock at %04d-%02d-%02d %02d:%02d\n", kClockShifts[g_clockShift].name, y, mo, d, h, mi);
     }
     nds.RTC.SetDateTime(y, mo, d, h, mi, sec);
 }
@@ -1601,6 +1625,14 @@ struct Settings
 #endif
     bool ds3dGpu = true;         // with it, the DS-resolution 3D picture too
     bool zoom = true, zoomText = true; // ZOOM AND LOOK AROUND, AUTO ZOOM IN (ds_zoom.h)
+    int zoomLevel = 0;
+    int battleZoom = 0;
+    std::string battleLayout, gbaSlot;
+    int clockShift = 0;
+    bool selectCombos = false;
+    bool ffMusicFast = false;
+    bool hmAnywhere = false, expAll = false;
+    bool perfectIvs = false, noEvs = false;
     // How battle buttons appear on wide views (BATTLE BUTTONS):
     // 1 STRIP (Gen 5) / STANDARD (Gen 4), 5 MODERN (default: PokeDaisy live battle strip,
     // falling back to STRIP / STANDARD during transitions).
@@ -1703,6 +1735,17 @@ struct Settings
             else if (k == "last_game") lastGame = v;
             else if (k == "zoom") zoom = v != "0";
             else if (k == "zoom_text") zoomText = v != "0";
+            else if (k == "zoom_level") zoomLevel = std::clamp(atoi(v.c_str()), 0, 15);
+            else if (k == "battle_zoom") battleZoom = std::clamp(atoi(v.c_str()), 0, 2);
+            else if (k == "battle_layout") battleLayout = v;
+            else if (k == "gba_slot") gbaSlot = v;
+            else if (k == "clock_shift") clockShift = std::clamp(atoi(v.c_str()), 0, kClockShiftCount - 1);
+            else if (k == "select_combos") selectCombos = v == "1";
+            else if (k == "ff_music_fast") ffMusicFast = v == "1";
+            else if (k == "hm_anywhere") hmAnywhere = v == "1";
+            else if (k == "exp_all") expAll = v == "1";
+            else if (k == "perfect_ivs") perfectIvs = v == "1";
+            else if (k == "no_evs") noEvs = v == "1";
             else if (k == "battle_buttons") battleButtons = (v == "modern" || v == "pokedaisy") ? 5 : 1;
             else if (k == "window")
             {
@@ -1740,6 +1783,8 @@ struct Settings
         const std::string kept = LauncherLines(path);
         std::ofstream f(path);
         f << "view=" << layout << "\n";
+        f << "battle_layout=" << battleLayout << "\n";
+        f << "gba_slot=" << gbaSlot << "\n";
         f << "large_screen=" << (focusMode == 1 ? "top" : focusMode == 2 ? "bottom" : "auto") << "\n";
         f << "fullscreen=" << (fullscreen ? 1 : 0) << "\n";
         f << "smooth=" << (smooth ? 1 : 0) << "\n";
@@ -1754,6 +1799,8 @@ struct Settings
         f << "ff_low_res=" << (ffLowRes ? 1 : 0) << "\n";
         f << "fast_button=" << (fastButtonToggle ? "toggle" : "hold") << "\n";
         f << "fast_lock=" << (fastLock ? 1 : 0) << "\n";
+        f << "clock_shift=" << clockShift << "\n";
+        f << "select_combos=" << (selectCombos ? 1 : 0) << "\n";
         f << "auto_state=" << (autoState ? 1 : 0) << "\n";
         f << "auto_resume=" << (autoResume ? 1 : 0) << "\n";
         f << "switch_ff=" << (switchFastForward ? 1 : 0) << "\n";
@@ -1763,6 +1810,7 @@ struct Settings
         f << "music=" << music << "\n";
         f << "effects=" << effects << "\n";
         f << "ff_mute=" << (ffMute ? 1 : 0) << "\n";
+        f << "ff_music_fast=" << (ffMusicFast ? 1 : 0) << "\n";
         f << "busy_fast=" << (busyFast ? 1 : 0) << "\n";
         f << "music_through_jingles=" << (musicThroughJingles ? 1 : 0) << "\n";
         if (!listColour.empty()) f << "list_colour=" << listColour << "\n";
@@ -1771,9 +1819,15 @@ struct Settings
         f << "start_button=" << (startMenu ? "menu" : "ds") << "\n";
         f << "zoom=" << (zoom ? 1 : 0) << "\n";
         f << "zoom_text=" << (zoomText ? 1 : 0) << "\n";
+        f << "zoom_level=" << zoomLevel << "\n";
+        f << "battle_zoom=" << battleZoom << "\n";
         f << "battle_buttons=" << (battleButtons == 5 ? "modern" : "strip") << "\n";
         controls.Save(f);
         f << "both_versions=" << (bothVersions ? 1 : 0) << "\n";
+        f << "hm_anywhere=" << (hmAnywhere ? 1 : 0) << "\n";
+        f << "exp_all=" << (expAll ? 1 : 0) << "\n";
+        f << "perfect_ivs=" << (perfectIvs ? 1 : 0) << "\n";
+        f << "no_evs=" << (noEvs ? 1 : 0) << "\n";
         f << "pd_hud=" << (pdHud ? 1 : 0) << "\n";
         f << "pd_autorun=" << (pdAutoRun ? 1 : 0) << "\n";
         f << "pd_wild_off=" << (pdWildOff ? 1 : 0) << "\n";
@@ -2197,6 +2251,17 @@ int main(int argc, char** argv)
         std::filesystem::create_directories(std::filesystem::u8path(opt.stateDir), ec);
     }
     const std::string quickState = SwitchLayout::DsQuickStatePath(opt.save, opt.stateDir);
+    std::string pendingState = quickState;
+    const std::string undoLoadState = quickState + ".undo-load";
+    const std::string battleRetryState = quickState + ".battle";
+    const std::string turnUndoState = quickState + ".turn";
+    struct TurnStates
+    {
+        std::shared_ptr<std::vector<uint8_t>> now, last;
+        bool menuWas = false, turnPlayed = false;
+        uint32_t menuAt = 0;
+        void Clear() { now.reset(); last.reset(); menuWas = false; turnPlayed = false; menuAt = 0; }
+    } turnStates;
     const std::string autoStatePath = AutoState::Path(quickState, autoRomCrc, autoRomBytes);
     const std::string autoStateSaveMark = autoStatePath + ".save";
     auto saveMark = [&](const u8* d, size_t n) {
@@ -2211,6 +2276,13 @@ int main(int argc, char** argv)
     std::string autoStateNote;
     AutoState::Timer autoStateTimer;
     if (!opt.noSave) BackupSave(opt.save, opt.backupDir);
+
+    HmAnywhere hmAnywhere;
+    hmAnywhere.Init(opt.romHack ? std::string() : gameCode);
+    ExpAll expAll;
+    expAll.Init(opt.rom, gameCode);
+    DsPartyStats::Keeper dsPartyStats;
+    dsPartyStats.Init(opt.rom, gameCode);
 
     Settings cfg;
 #ifdef __SWITCH__
@@ -2254,6 +2326,16 @@ int main(int argc, char** argv)
 #endif
     for (const std::string& kv : opt.sets) cfg.Apply(kv);
     if (!opt.sets.empty() || opt.keepSettings) cfg.readOnly = true;
+    g_clockShift = cfg.clockShift;
+    if (g_clockShift && !opt.headless) SetClock(*nds, false);
+    const std::string savesDir = dir;
+    const std::string cacheDir = !opt.dataDir.empty() ? SwitchLayout::TrimTrailingSlashes(opt.dataDir) + "/cache" : std::string();
+    const bool bw2LinkGame = gameCode.size() == 4 && (!gameCode.compare(0, 3, "IRE") || !gameCode.compare(0, 3, "IRD"));
+    const std::vector<GbaSlot::Choice> gbaSlotChoices = GbaSlot::Takes(gameCode) && !opt.lockstep ? GbaSlot::Find(savesDir, cacheDir) : std::vector<GbaSlot::Choice>();
+    GbaSlot::NoWrite() = opt.noSave;
+    if (!cfg.gbaSlot.empty())
+        for (const GbaSlot::Choice& c : gbaSlotChoices)
+            if (c.key == cfg.gbaSlot) GbaSlot::Insert(*nds, c, savesDir, opt.backupDir);
     if (autoStateAllowed && cfg.autoResume && opt.stateLoad.empty() && AutoState::Present(autoStatePath))
     {
         std::vector<u8> keep;
@@ -2303,10 +2385,17 @@ int main(int argc, char** argv)
         fprintf(stderr, "[auto-state] %s\n", autoStateNote.c_str());
     }
     exclusives.on = cfg.bothVersions && exclusives.Supported();
+    hmAnywhere.on = cfg.hmAnywhere;
+    expAll.on = cfg.expAll;
+    auto cheatsInUse = [&]() -> bool {
+        return cheats.On() > 0 || exclusives.on ||
+               (hmAnywhere.on && hmAnywhere.Supported()) ||
+               (expAll.on && expAll.Supported()) ||
+               (dsPartyStats.Supported() && (cfg.perfectIvs || cfg.noEvs));
+    };
+    if (!opt.headless && !opt.lockstep && Achievements::Available() && cheatsInUse())
+        Achievements::SetCheats(true);
 #ifdef __SWITCH__
-    // One wide screen always: a layout or large screen saved by an older version is ignored.
-    if (!opt.layoutGiven) cfg.layout = "merged";
-    cfg.focusMode = 0;
     // Ensure autoDetail is enabled for Gen 5 so resolution automatically scales under heavy load.
     if (!opt.funcs.empty())
     {
@@ -5897,22 +5986,25 @@ int main(int argc, char** argv)
     enum
     {
         M_RESUME, M_LAYOUT, M_LARGE, M_FPS60, M_FULLSCREEN, M_SMOOTH, M_WIDE, M_WIDEMAP, M_BATTLEBUTTONS, M_ZOOM, M_ZOOM_TEXT,
+        M_BATTLE_LAYOUT, M_BATTLE_ZOOM,
         M_WIDELINES, M_AUTODETAIL, M_WIDEGPU, M_GPU3D, M_SHOWFPS, M_BUTTONS, M_PADTOUCH, M_EMULATION,
-        M_CONTROLS, M_STARTBTN, M_FAST, M_FASTBTN, M_FFLOWRES, M_SWITCH_FF, M_SAVESTATE, M_LOADSTATE, M_AUTO_STATE, M_AUTO_RESUME, M_RESET, M_QUIT,
-        M_BUSY_FAST, M_MUSIC_JINGLES,
+        M_CONTROLS, M_STARTBTN, M_SELECT_COMBOS, M_FAST, M_FASTBTN, M_FFLOWRES, M_SWITCH_FF, M_SAVESTATE, M_LOADSTATE, M_UNDO_LOAD, M_RETRY_BATTLE, M_UNDO_TURN, M_AUTO_STATE, M_AUTO_RESUME, M_RESET, M_QUIT,
+        M_BUSY_FAST, M_MUSIC_JINGLES, M_FFMUSIC, M_CLOCK_SHIFT, M_GBA_SLOT, M_MEMORY_LINK, M_LINK_CONFIRM,
         M_SETTINGS, M_DISPLAY, M_LANGUAGE, M_SOUND, M_GRAPHICS, M_GAMEPLAY, M_CONTROLMENU, M_BACK, M_CHEATS, M_NOTHING,
         M_VOLUME, M_MUSIC, M_EFFECTS, M_FFMUTE, M_ASPECT, M_RA, M_RA_ON, M_RA_ACCOUNT, M_RA_GAME, M_RA_BANNER, M_RA_LOGIN, M_RA_TYPED, M_RA_CANCEL, M_BOTHVER,
+        M_HM_ANYWHERE, M_EXP_ALL, M_PERFECT_IVS, M_NO_EVS,
         M_RA_LIST, M_ACH_POINTS, M_ACH_STATUS, M_ACH_RARITY,
         M_CSEARCH, M_SEARCH_LETTER, M_SEARCH_DELETE, M_SEARCH_SPACE, M_SEARCH_CLEAR, M_SEARCH_DONE,
         M_CDETAIL_TOGGLE, M_CINFO, M_BACKUPS, M_RESTORE_CONFIRM, M_LOAD_CONFIRM,
         M_PD_COMPANION, M_PD_HUD, M_PD_WILD, M_PD_AUTORUN,
         M_BACKUP0 = 70000,
+        M_LINK0 = 75000,
         M_CHEAT0 = 1000, // (M_CHEAT0 + i: cheat i, CHEATS)
         M_ACH0 = 30000,  // (M_ACH0 + i: achievement i, ACHIEVEMENTS)
         M_CHEAT_ON = 49000, // ON NOW: every cheat that is on, from any folder
         M_CFOLDER0 = 50000  // (M_CFOLDER0 + i: folder i of the cheat database)
     };
-    enum { PAGE_MAIN, PAGE_KEYS, PAGE_SETTINGS, PAGE_GRAPHICS, PAGE_CONTROLS, PAGE_CHEATS, PAGE_RA, PAGE_SOUND, PAGE_GAMEPLAY, PAGE_RA_LIST, PAGE_RA_DETAIL, PAGE_CSEARCH, PAGE_CDETAIL, PAGE_CINFO, PAGE_BACKUPS, PAGE_RESTORE_CONFIRM, PAGE_LOAD_CONFIRM };
+    enum { PAGE_MAIN, PAGE_KEYS, PAGE_SETTINGS, PAGE_GRAPHICS, PAGE_CONTROLS, PAGE_CHEATS, PAGE_RA, PAGE_SOUND, PAGE_GAMEPLAY, PAGE_RA_LIST, PAGE_RA_DETAIL, PAGE_CSEARCH, PAGE_CDETAIL, PAGE_CINFO, PAGE_BACKUPS, PAGE_RESTORE_CONFIRM, PAGE_LOAD_CONFIRM, PAGE_MEMORY_LINK, PAGE_LINK_CONFIRM };
     // ACHIEVEMENTS (RETROACHIEVEMENTS' list): read from the set as the page opens.
     std::vector<Achievements::Row> achList;
     int achDetail = -1; // the one ACHIEVEMENTS' details are shown for (A on it)
@@ -5957,6 +6049,37 @@ int main(int argc, char** argv)
     const std::string searchLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     std::vector<SaveBackups::Entry> saveBackups;
     int restoreChoice = -1;
+    struct MemoryLinkCandidate { std::string path, label, who; MemoryLink::Source src; };
+    std::vector<MemoryLinkCandidate> linkCandidates;
+    int linkChoice = -1;
+    std::string linkCandidateName;
+    bool battleRetryWas = false;
+    auto findMemoryLinkSources = [&]() {
+        std::vector<MemoryLinkCandidate> out;
+        std::error_code ec;
+        const std::string selfCan = std::filesystem::weakly_canonical(std::filesystem::u8path(opt.save), ec).u8string();
+        ec.clear();
+        for (std::filesystem::directory_iterator it(std::filesystem::u8path(savesDir), ec), end; !ec && it != end; it.increment(ec))
+        {
+            if (std::filesystem::is_symlink(it->symlink_status(ec)) || !it->is_regular_file(ec)) continue;
+            const std::string p = it->path().u8string();
+            const std::string fn = it->path().filename().u8string();
+            std::string ext = it->path().extension().u8string();
+            for (char& ch : ext) ch = (char)std::tolower((unsigned char)ch);
+            if (ext != ".sav" && ext != ".dsv") continue;
+            std::error_code cec;
+            const std::string can = std::filesystem::weakly_canonical(it->path(), cec).u8string();
+            if (!selfCan.empty() && !can.empty() ? can == selfCan : p == opt.save) continue;
+            std::string why;
+            MemoryLink::Source src;
+            if (MemoryLink::ReadBlackWhite(SaveBackups::Read(p), src, why))
+                out.push_back({ p, fn + " (" + src.name + ")", src.name + "'s " + MemoryLink::VersionName(src.version), src });
+        }
+        std::sort(out.begin(), out.end(), [](const MemoryLinkCandidate& a, const MemoryLinkCandidate& b) {
+            return a.label < b.label;
+        });
+        return out;
+    };
     auto cheatBrowse = [&]() {
         if (cheats.folders.size() > 1) return true;
         if (cheats.folders.empty()) return false;
@@ -5976,6 +6099,7 @@ int main(int argc, char** argv)
     bool navHoldOff = false; // (the button just given: ignored by the menu until let go)
     PadState physPad, prevPhysPad; // the controller as it is, before RemapPad
     bool saveEdge = false, loadEdge = false, resetEdge = false, zoomEdge = false; // physical shortcut presses
+    bool comboSave = false, comboLoad = false;
     const int ctlRow0 = ctlHasKeyboard ? 1 : 0; // the first action's row
     const int ctlRowReset = ctlRow0 + Controls::COUNT, ctlRowBack = ctlRowReset + 1;
     auto buildMenu = [&]() {
@@ -6016,6 +6140,9 @@ int main(int argc, char** argv)
 #endif
             add(M_SAVESTATE, "SAVE STATE", "");
             add(M_LOADSTATE, "LOAD STATE", "");
+            if (StateSlots::Exists(undoLoadState)) add(M_UNDO_LOAD, "UNDO LAST LOAD", "");
+            if (!opt.noSave && StateSlots::Exists(battleRetryState)) add(M_RETRY_BATTLE, "RETRY LAST BATTLE", "");
+            if (battleRetryWas && (turnStates.menuWas ? turnStates.last : turnStates.now)) add(M_UNDO_TURN, "UNDO TURN", "");
 #ifdef __SWITCH__
             if (cfg.switchFastForward) add(M_FAST, "FAST FORWARD", onOff(fastLock));
 #else
@@ -6030,8 +6157,17 @@ int main(int argc, char** argv)
         {
             add(M_GRAPHICS, "GRAPHICS", "");
             add(M_SOUND, "SOUND", "");
-            if (pdStripSupported() || exclusives.Supported()) add(M_GAMEPLAY, "GAMEPLAY", "");
+            add(M_GAMEPLAY, "GAMEPLAY", "");
             add(M_CONTROLMENU, "CONTROLS", "");
+            add(M_CLOCK_SHIFT, "GAME CLOCK", kClockShifts[cfg.clockShift].name);
+            if (!gbaSlotChoices.empty())
+            {
+                std::string gbaName = "NONE";
+                for (const GbaSlot::Choice& c : gbaSlotChoices)
+                    if (c.key == cfg.gbaSlot) { gbaName = c.name; break; }
+                add(M_GBA_SLOT, "GBA SLOT 2", gbaName);
+            }
+            if (bw2LinkGame && !opt.noSave) add(M_MEMORY_LINK, "MEMORY LINK", "");
             add(M_LANGUAGE, "LANGUAGE", UiLang::ChoiceName());
             if (!opt.noSave) add(M_BACKUPS, "SAVE BACKUPS", "");
             if (Achievements::Available()) add(M_RA, "RETROACHIEVEMENTS", onOff(cfg.ra.on));
@@ -6047,6 +6183,13 @@ int main(int argc, char** argv)
             }
 #endif
             if (exclusives.Supported()) add(M_BOTHVER, "OTHER VERSION POKEMON", onOff(exclusives.on));
+            if (hmAnywhere.Supported()) add(M_HM_ANYWHERE, "HMS WITHOUT TEACHING", onOff(hmAnywhere.on));
+            if (expAll.Supported()) add(M_EXP_ALL, "EXP ALL", onOff(expAll.on));
+            if (dsPartyStats.Supported())
+            {
+                add(M_PERFECT_IVS, "PERFECT IVS", onOff(cfg.perfectIvs));
+                add(M_NO_EVS, "NO EVS", onOff(cfg.noEvs));
+            }
             add(M_BACK, "BACK", "");
         }
         else if (menuPage == PAGE_GRAPHICS)
@@ -6065,12 +6208,24 @@ int main(int argc, char** argv)
 #endif
             add(M_ZOOM, "ZOOM AND LOOK AROUND", onOff(cfg.zoom));
             if (cfg.zoom) add(M_ZOOM_TEXT, "AUTO ZOOM IN", onOff(cfg.zoomText));
+            if (funcWatchOn && !pt.on)
+            {
+                static const char* const zLabels[] = { "OFF", "1.25X", "1.5X" };
+                add(M_BATTLE_ZOOM, "BATTLE ZOOM", zLabels[std::clamp(cfg.battleZoom, 0, 2)]);
+            }
             add(M_SHOWFPS, "FPS COUNTER", onOff(cfg.showFps));
+            add(M_LAYOUT, "SCREEN LAYOUT", LayoutName(layout.mode));
+            add(M_LARGE, "LARGE SCREEN", large[focus.mode]);
+            {
+                static const char* const bNames[] = { "", "merged", "hybrid", "side", "vertical", "top", "bottom" };
+                static const char* const bLabels[] = { "SAME", "WIDESCREEN", "BIG + SMALL", "SIDE BY SIDE", "STACKED", "TOP ONLY", "BOTTOM ONLY" };
+                int bOn = 0;
+                for (int i = 0; i < 7; i++) if (cfg.battleLayout == bNames[i]) bOn = i;
+                add(M_BATTLE_LAYOUT, "BATTLE LAYOUT", bLabels[bOn]);
+            }
 #ifdef __SWITCH__
             add(M_SWITCH_FF, "FAST FORWARD (EXPERIMENTAL)", onOff(cfg.switchFastForward));
 #else
-            add(M_LAYOUT, "SCREEN LAYOUT", LayoutName(layout.mode));
-            add(M_LARGE, "LARGE SCREEN", large[focus.mode]);
             add(M_FULLSCREEN, "BORDERLESS FULLSCREEN", onOff(cfg.fullscreen));
 #endif
             add(M_BUSY_FAST, "SPEED UP WAITS", onOff(cfg.busyFast));
@@ -6085,6 +6240,8 @@ int main(int argc, char** argv)
             add(M_EFFECTS, "SOUND EFFECTS", cfg.effects == 0 ? std::string("OFF") : std::to_string(cfg.effects) + "%");
             menu.items.back().slider = cfg.effects / 10;
             add(M_FFMUTE, "FAST FORWARD SOUND", cfg.ffMute ? "OFF" : "ON");
+            if (!cfg.ffMute && !boundlessPresentation && FfMusic::Supported())
+                add(M_FFMUSIC, "FAST FORWARD MUSIC", cfg.ffMusicFast ? "SPED UP" : "STEADY");
             add(M_MUSIC_JINGLES, "MUSIC THROUGH JINGLES", onOff(cfg.musicThroughJingles));
             add(M_BACK, "BACK", "");
         }
@@ -6193,6 +6350,18 @@ int main(int argc, char** argv)
             if(saveBackups.empty())add(M_NOTHING,"NO BACKUPS FOR THIS GAME","",true);
             add(M_BACK,"BACK","");
         }
+        else if (menuPage == PAGE_MEMORY_LINK)
+        {
+            for (size_t i = 0; i < linkCandidates.size(); i++)
+                add(M_LINK0 + (int)i, linkCandidates[i].label.c_str(), "", true);
+            if (linkCandidates.empty()) add(M_NOTHING, "NO BLACK OR WHITE SAVES FOUND", "", true);
+            add(M_BACK, "BACK", "");
+        }
+        else if (menuPage == PAGE_LINK_CONFIRM)
+        {
+            add(M_BACK, "CANCEL", "");
+            add(M_LINK_CONFIRM, "LINK AND RESTART", "");
+        }
         else if (menuPage == PAGE_RESTORE_CONFIRM)
         {
             add(M_BACK,"CANCEL","");
@@ -6259,6 +6428,7 @@ int main(int argc, char** argv)
         else if (menuPage == PAGE_CONTROLS)
         {
             add(M_CONTROLS, "KEYS AND BUTTONS", "");
+            add(M_SELECT_COMBOS, "SELECT SHORTCUTS", onOff(cfg.selectCombos));
             add(M_FASTBTN, "FAST FORWARD BUTTON", cfg.fastButtonToggle ? "TOGGLE" : "HOLD");
             add(M_AUTO_STATE, "AUTO SAVE STATE", onOff(cfg.autoState));
             add(M_AUTO_RESUME, "RESUME ON START", onOff(cfg.autoResume));
@@ -6363,9 +6533,13 @@ int main(int argc, char** argv)
             say("AUTO STATE FAILED - PREVIOUS STATE KEPT");
         }
     };
+    std::atomic<bool> ffMusicReset{ false };
     auto resetGame = [&]() {
+        ffMusicReset.store(true);
         nds->Reset(); nds->SetupDirectBoot("game.nds"); nds->Start();
         rc_reset(); Achievements::Reset(); SetClock(*nds, false);
+        turnStates.Clear();
+        dsPartyStats.ClearRefused();
 #ifdef SSR_POKEDAISY
         dsCompanion.OnReset();
 #endif
@@ -6374,23 +6548,46 @@ int main(int argc, char** argv)
         // LOAD STATE: back where the state was made, the in-game save kept as it is. A state
         // carries the save as it was then, which would otherwise replace the newer one on the
         // next write (#33).
+        ffMusicReset.store(true);
         std::vector<u8> keep;
         if (const u8* cur = nds->GetNDSSave(); cur && nds->GetNDSSaveLength())
             keep.assign(cur, cur + nds->GetNDSSaveLength());
+        Savestate beforeLoad;
+        const bool haveBefore = nds->DoSavestate(&beforeLoad) && !beforeLoad.Error;
+        if (haveBefore) beforeLoad.Finish();
+        if (pendingState != undoLoadState && !StateSlots::Save(undoLoadState, [&](const std::string& temporary) {
+                return WriteSnapshot(*nds, temporary, frame);
+            }))
+            fprintf(stderr, "[state] could not keep undo-load state\n");
         bool touched = false;
-        if (!ReadSnapshot(*nds, quickState, nullptr, &touched))
+        if (!ReadSnapshot(*nds, pendingState, nullptr, &touched))
         {
             if (touched)
             {
+                if (haveBefore)
+                {
+                    Savestate recover(beforeLoad.Buffer(), beforeLoad.Length(), false);
+                    const bool recovered = !recover.Error && nds->DoSavestate(&recover) && !recover.Error;
+                    if (!keep.empty()) nds->SetNDSSave(keep.data(), (u32)keep.size());
+                    rc_reset();
+                    say(recovered ? "INVALID STATE - PREVIOUS GAME RESTORED" : "CORRUPT STATE, GAME RESET");
+                    pendingState = quickState;
+                    return;
+                }
                 resetGame();
                 if (!keep.empty()) nds->SetNDSSave(keep.data(), (u32)keep.size());
                 say("CORRUPT STATE, GAME RESET");
+                pendingState = quickState;
                 return;
             }
+            pendingState = quickState;
             say("NO STATE TO LOAD");
             return;
         }
         if (!keep.empty()) nds->SetNDSSave(keep.data(), (u32)keep.size());
+        turnStates.Clear();
+        dsPartyStats.ClearRefused();
+        pendingState = quickState;
         say("STATE LOADED");
         Achievements::Reset();
         SetClock(*nds, false);
@@ -6399,6 +6596,7 @@ int main(int argc, char** argv)
 #endif
     };
     auto loadQuick = [&]() {
+        pendingState = quickState;
         menu.open = true;
         goPage(PAGE_LOAD_CONFIRM, M_BACK);
     };
@@ -6494,6 +6692,7 @@ int main(int argc, char** argv)
     uint32_t kbKeysHeld = 0;         // DS buttons held on the keyboard this frame
     DsZoom dsZoom;
     if (soulSilverRom) dsZoom.maxLevel = 5;
+    dsZoom.level = std::clamp(cfg.zoomLevel, 0, dsZoom.maxLevel);
     bool dsZoomCycle = false, dsZoomWalking = false, dsZoomLooking = false;
     float dsZoomSX = 0, dsZoomSY = 0;
     const double frameTime = 1.0 / 59.8261;
@@ -6665,6 +6864,13 @@ int main(int argc, char** argv)
     int emuSpeed = 1, emuGot = 0;
     // SPEED UP WAITS: how many frames in a row the game has read no buttons (melonDS's lag frames).
     std::atomic<int> busyFrames{0};
+    FfMusic ffMusic;
+    std::vector<int16_t> musicBuf(32768 * 2);
+    int emuMusicGot = 0, ffMusicWait = 0, ffMusicFind = 0;
+    bool emuMusicOn = false;
+    double ffMusicDue = 0, ffMusicAt = 0;
+    unsigned ffMusicEvent = 0;
+    bool emuTapSlow = false, ffMusicWanted = false;
     double emuMs = 0, perfEmu = 0;
 #ifdef __SWITCH__
     // Forced test runs use exactly the requested renderer mode.
@@ -6683,6 +6889,36 @@ int main(int argc, char** argv)
     auto runFrames = [&]() {
         const double t0 = perfNow();
         int filled = 0;
+        if (ffMusicReset.exchange(false))
+        {
+            ffMusic.End();
+            ffMusic.gaveUp = false;
+            ffMusicWait = 0;
+            ffMusicEvent = gameMusic.musicEvent;
+        }
+        if (ffMusicWanted && (emuSpeed > 1 || emuTapSlow) && gameMusic.musicOn && !gameMusic.streamChannels)
+        {
+            if (ffMusicEvent != gameMusic.musicEvent)
+            {
+                ffMusicEvent = gameMusic.musicEvent;
+                if (ffMusic.playing) ffMusicWait = 4;
+                ffMusic.End();
+                ffMusic.gaveUp = false;
+            }
+            if (!ffMusic.playing && !ffMusic.gaveUp)
+            {
+                if (ffMusicWait > 0) ffMusicWait--;
+                else if (!ffMusic.Begin(*nds)) ffMusic.gaveUp = true;
+                else ffMusic.QuietChannels(gameMusic.sampleChannels);
+            }
+        }
+        else if (ffMusic.playing || ffMusic.gaveUp || ffMusicWait)
+        {
+            ffMusic.End();
+            ffMusic.gaveUp = false;
+            ffMusicWait = 0;
+            ffMusicEvent = gameMusic.musicEvent;
+        }
         for (int i = 0; i < emuSpeed; i++)
         {
             // (The widescreen world drawn during a frame is shown after the next one.)
@@ -6712,6 +6948,8 @@ int main(int argc, char** argv)
             }
             Achievements::DoFrame(); // (on this thread: it reads the game's memory)
             exclusives.DoFrame();
+            hmAnywhere.DoFrame(*nds);
+            expAll.DoFrame(*nds);
             bb2MegaCamera.DoFrame();
             const int avail = nds->SPU.GetOutputSize();
             if (avail > 0)
@@ -6724,6 +6962,28 @@ int main(int argc, char** argv)
         emuGot = filled;
         rc_frame_hidden = rc_wide_render_skip = rc_wide_publish_only = rc_3d_interp_skip = false;
         melonDS::WideGpuDSLazy = rc_3d_render_skip = false;
+        const double m0 = perfNow();
+        if (ffMusic.playing)
+        {
+            if (!gameMusic.players && ffMusicFind-- <= 0)
+            {
+                gameMusic.players = gameMusic.FindPlayers();
+                ffMusicFind = 120;
+            }
+            ffMusic.MirrorVolumes(*nds, gameMusic.players && GameMusic::PlayersAt(gameMusic.players) ? gameMusic.players : nullptr, gameMusic.musicOn);
+        }
+        emuMusicGot = 0;
+        if (ffMusic.playing)
+        {
+            ffMusicDue += ffMusicAt > 0 ? (m0 - ffMusicAt) / (frameTime * 1000.0) : 1.0;
+            ffMusicAt = m0;
+            const int run = std::min((int)ffMusicDue, std::max(4, emuSpeed));
+            ffMusicDue = std::min(ffMusicDue - run, 1.0);
+            for (int k = 0; k < run; k++)
+                emuMusicGot += ffMusic.Frame(musicBuf.data() + (size_t)emuMusicGot * 2, (int)(musicBuf.size() / 2) - emuMusicGot);
+        }
+        else ffMusicDue = ffMusicAt = 0;
+        emuMusicOn = ffMusic.playing;
         emuMs = perfNow() - t0;
     };
     if (pipelined)
@@ -7715,13 +7975,35 @@ int main(int argc, char** argv)
             nav = MenuInput();
             ps = PadState();
         }
+        if (cfg.selectCombos && !menu.open)
+        {
+            static bool held = false, used = false, prevL = false, prevR = false;
+            static int tap = 0;
+            const bool back = ps.btn[PAD_BACK], start = ps.btn[PAD_START];
+            if (back && !start)
+            {
+                if (!held) { held = true; used = false; }
+                if (ps.btn[PAD_LB] && !prevL) { comboSave = true; used = true; fprintf(stderr, "[controls] SELECT + L: save state\n"); }
+                if (ps.btn[PAD_RB] && !prevR) { comboLoad = true; used = true; fprintf(stderr, "[controls] SELECT + R: load state\n"); }
+                prevL = ps.btn[PAD_LB]; prevR = ps.btn[PAD_RB];
+                ps.btn[PAD_BACK] = ps.btn[PAD_LB] = ps.btn[PAD_RB] = false;
+            }
+            else
+            {
+                if (held && !start && !used) tap = 4;
+                if (start) used = true;
+                held = false; prevL = prevR = false;
+            }
+            if (tap > 0) { ps.btn[PAD_BACK] = true; tap--; }
+        }
         // Save, load and reset shortcuts: read from the physical controller, once on press.
         {
             const int saveIn = cfg.controls.Pad(Controls::SAVE, cfg.byLabel);
             const int loadIn = cfg.controls.Pad(Controls::LOAD, cfg.byLabel);
             const int resetIn = cfg.controls.Pad(Controls::RESET, cfg.byLabel);
-            saveEdge = !menu.open && InputHeld(physPad, saveIn) && !InputHeld(prevPhysPad, saveIn);
-            loadEdge = !menu.open && InputHeld(physPad, loadIn) && !InputHeld(prevPhysPad, loadIn);
+            saveEdge = !menu.open && ((InputHeld(physPad, saveIn) && !InputHeld(prevPhysPad, saveIn)) || comboSave);
+            loadEdge = !menu.open && ((InputHeld(physPad, loadIn) && !InputHeld(prevPhysPad, loadIn)) || comboLoad);
+            comboSave = comboLoad = false;
             resetEdge = fastInputFocused && !menu.open && InputHeld(physPad, resetIn) && !InputHeld(prevPhysPad, resetIn);
             zoomEdge = !menu.open && ZoomPressed(physPad, prevPhysPad, cfg.controls, cfg.byLabel);
         }
@@ -7915,6 +8197,8 @@ int main(int argc, char** argv)
                        : menuPage == PAGE_GRAPHICS ? M_GRAPHICS
                        : menuPage == PAGE_CONTROLS ? M_CONTROLMENU
                        : menuPage == PAGE_BACKUPS ? M_BACKUPS
+                       : menuPage == PAGE_MEMORY_LINK ? M_MEMORY_LINK
+                       : menuPage == PAGE_LINK_CONFIRM ? M_BACK
                        : menuPage == PAGE_CHEATS ? M_CHEATS
                        : menuPage == PAGE_RA ? M_RA
                        : M_SETTINGS;
@@ -7929,6 +8213,35 @@ int main(int argc, char** argv)
             int hit = menu.Update(nav, dir);
             const int id = backTo >= 0 ? M_BACK : hit >= 0 && hit < (int)menuIds.size() ? menuIds[hit] : -1;
             if (backTo >= 0) hit = 0;
+            auto applyMemoryLink = [&](size_t idx, bool anyway) {
+                if (opt.noSave || idx >= linkCandidates.size()) return;
+                const auto& c = linkCandidates[idx];
+                if (!FlushSave(opt.save)) { say("CURRENT SAVE COULD NOT BE KEPT - LINK CANCELLED"); return; }
+                std::vector<unsigned char> d = SaveBackups::Read(opt.save);
+                if (d.empty()) { say("COULD NOT READ CURRENT SAVE"); return; }
+                const MemoryLink::Result r = MemoryLink::Link(d, c.src, anyway, MemoryLink::NewSeed());
+                if (r.outcome == MemoryLink::Failed) { say("NOT LINKED: " + r.why); return; }
+                if (r.outcome == MemoryLink::AsksFirst)
+                {
+                    linkChoice = (int)idx;
+                    linkCandidateName = c.who;
+                    goPage(PAGE_LINK_CONFIRM, M_BACK);
+                    hit = -1;
+                    return;
+                }
+                if (r.outcome == MemoryLink::Unchanged) { say("ALREADY LINKED WITH " + c.who); return; }
+                BackupSave(opt.save, opt.backupDir);
+                std::string error;
+                if (!SaveBackups::Replace(opt.save, d, error)) { say(error); return; }
+                nds->SetNDSSave(d.data(), (u32)d.size());
+                Host::SaveData = d;
+                Host::SaveIsDirty = false;
+                resetGame();
+                say("LINKED WITH " + c.who);
+                menu.open = false;
+                swallowMenuButtons = true;
+                hit = -1;
+            };
             // A cheat: on or off at once, for the game as it runs (cheats.h).
             // An achievement in ACHIEVEMENTS: its details.
             if (id >= M_ACH0 && id - M_ACH0 < (int)achList.size() && dir == 0)
@@ -7956,12 +8269,16 @@ int main(int argc, char** argv)
                 {
                     cheats.Toggle((size_t)(id-M_CHEAT0));
                     cheats.Apply(nds->AREngine);
-                    Achievements::SetCheats(cheats.On()>0 || exclusives.on);
+                    Achievements::SetCheats(cheatsInUse());
                 }
             }
             else if(id >= M_BACKUP0 && id-M_BACKUP0 < (int)saveBackups.size())
             {
                 restoreChoice=id-M_BACKUP0;goPage(PAGE_RESTORE_CONFIRM,M_BACK);hit=-1;
+            }
+            else if (id >= M_LINK0 && id - M_LINK0 < (int)linkCandidates.size())
+            {
+                applyMemoryLink((size_t)(id - M_LINK0), false);
             }
             switch (id)
             {
@@ -7979,10 +8296,21 @@ int main(int argc, char** argv)
             case M_CINFO: goPage(PAGE_CINFO,-1);hit=-1;break;
             case M_CDETAIL_TOGGLE:
                 if(cheatDetail>=0 && cheatDetail<(int)cheats.items.size())
-                {cheats.Toggle((size_t)cheatDetail);cheats.Apply(nds->AREngine);Achievements::SetCheats(cheats.On()>0 || exclusives.on);}
+                {cheats.Toggle((size_t)cheatDetail);cheats.Apply(nds->AREngine);Achievements::SetCheats(cheatsInUse());}
                 break;
             case M_BACKUPS:
                 saveBackups=SaveBackups::List(opt.save, opt.backupDir);restoreChoice=-1;goPage(PAGE_BACKUPS,-1);hit=-1;break;
+            case M_MEMORY_LINK:
+                linkCandidates = findMemoryLinkSources();
+                linkChoice = -1;
+                linkCandidateName.clear();
+                goPage(PAGE_MEMORY_LINK, -1);
+                hit = -1;
+                break;
+            case M_LINK_CONFIRM:
+                if (linkChoice >= 0) applyMemoryLink((size_t)linkChoice, true);
+                hit = -1;
+                break;
             case M_RESTORE_CONFIRM:
                 if(!opt.noSave && restoreChoice>=0 && restoreChoice<(int)saveBackups.size())
                 {
@@ -8007,7 +8335,7 @@ int main(int argc, char** argv)
                 // (Achievements are not followed while it is on, as with a cheat: the other
                 // version's Pokemon are for the other version's players.)
                 exclusives.on = cfg.bothVersions = !exclusives.on;
-                Achievements::SetCheats(cheats.On() > 0 || exclusives.on);
+                Achievements::SetCheats(cheatsInUse());
                 break;
             case M_CHEATS:
                 cheatWhere = -2;
@@ -8074,6 +8402,7 @@ int main(int argc, char** argv)
                 if(menuPage == PAGE_CDETAIL) {goPage(PAGE_CHEATS,M_CHEAT0+cheatDetail);hit=-1;break;}
                 if(menuPage == PAGE_CINFO) {goPage(PAGE_CHEATS,M_CINFO);hit=-1;break;}
                 if(menuPage == PAGE_RESTORE_CONFIRM) {goPage(PAGE_BACKUPS,M_BACKUP0+restoreChoice);hit=-1;break;}
+                if(menuPage == PAGE_LINK_CONFIRM) {goPage(PAGE_MEMORY_LINK,M_LINK0+linkChoice);hit=-1;break;}
                 if(menuPage == PAGE_LOAD_CONFIRM) {goPage(PAGE_MAIN,M_LOADSTATE);hit=-1;break;}
                 if(menuPage == PAGE_CHEATS && cheatWhere == -4)
                 {cheatWhere=-2;goPage(PAGE_CHEATS,M_CSEARCH);hit=-1;break;}
@@ -8099,7 +8428,7 @@ int main(int argc, char** argv)
                     hit = -1;
                     break;
                 }
-                if (menuPage == PAGE_GRAPHICS || menuPage == PAGE_SOUND || menuPage == PAGE_GAMEPLAY || menuPage == PAGE_CONTROLS || menuPage == PAGE_BACKUPS || menuPage == PAGE_RA)
+                if (menuPage == PAGE_GRAPHICS || menuPage == PAGE_SOUND || menuPage == PAGE_GAMEPLAY || menuPage == PAGE_CONTROLS || menuPage == PAGE_BACKUPS || menuPage == PAGE_MEMORY_LINK || menuPage == PAGE_RA)
                 {
                     const int parentId = backTo >= 0 ? backTo
                                        : menuPage == PAGE_GRAPHICS ? M_GRAPHICS
@@ -8107,6 +8436,7 @@ int main(int argc, char** argv)
                                        : menuPage == PAGE_GAMEPLAY ? M_GAMEPLAY
                                        : menuPage == PAGE_CONTROLS ? M_CONTROLMENU
                                        : menuPage == PAGE_BACKUPS ? M_BACKUPS
+                                       : menuPage == PAGE_MEMORY_LINK ? M_MEMORY_LINK
                                        : M_RA;
                     goPage(PAGE_SETTINGS, parentId);
                     hit = -1;
@@ -8121,7 +8451,6 @@ int main(int argc, char** argv)
                 menu.open = false;
                 swallowMenuButtons = true;
                 break;
-#ifndef __SWITCH__
             case M_LAYOUT:
                 layout.mode = (LayoutMode)(((int)layout.mode + (dir < 0 ? 5 : 1)) % 6);
                 break;
@@ -8129,7 +8458,6 @@ int main(int argc, char** argv)
                 focus.mode = (focus.mode + (dir < 0 ? 2 : 1)) % 3;
                 focus.manualFlip = false;
                 break;
-#endif
             case M_ASPECT:
                 cfg.aspect = (cfg.aspect + (dir < 0 ? 4 : 1)) % 5;
                 break;
@@ -8301,6 +8629,97 @@ int main(int argc, char** argv)
                 cfg.Save(opt.config);
                 fastButton.Block();
                 break;
+            case M_SELECT_COMBOS:
+                cfg.selectCombos = !cfg.selectCombos;
+                cfg.Save(opt.config);
+                break;
+            case M_BATTLE_LAYOUT:
+            {
+                static const char* const names[] = { "", "merged", "hybrid", "side", "vertical", "top", "bottom" };
+                int on = 0;
+                for (int i = 0; i < 7; i++) if (cfg.battleLayout == names[i]) on = i;
+                cfg.battleLayout = names[((on + (dir < 0 ? -1 : 1)) % 7 + 7) % 7];
+                cfg.Save(opt.config);
+                break;
+            }
+            case M_BATTLE_ZOOM:
+                cfg.battleZoom = (cfg.battleZoom + (dir < 0 ? 2 : 1)) % 3;
+                cfg.Save(opt.config);
+                break;
+            case M_FFMUSIC:
+                cfg.ffMusicFast = !cfg.ffMusicFast;
+                cfg.Save(opt.config);
+                break;
+            case M_CLOCK_SHIFT:
+                cfg.clockShift = (cfg.clockShift + (dir < 0 ? kClockShiftCount - 1 : 1)) % kClockShiftCount;
+                g_clockShift = cfg.clockShift;
+                SetClock(*nds, false);
+                cfg.Save(opt.config);
+                break;
+            case M_GBA_SLOT:
+            {
+                int on = 0;
+                for (size_t i = 0; i < gbaSlotChoices.size(); i++)
+                    if (gbaSlotChoices[i].key == cfg.gbaSlot) on = (int)i + 1;
+                const int n = (int)gbaSlotChoices.size() + 1;
+                on = ((on + (dir < 0 ? -1 : 1)) % n + n) % n;
+                if (on == 0) { GbaSlot::Eject(*nds); cfg.gbaSlot.clear(); say("SLOT 2 IS EMPTY"); }
+                else if (GbaSlot::Insert(*nds, gbaSlotChoices[on - 1], savesDir, opt.backupDir))
+                {
+                    cfg.gbaSlot = gbaSlotChoices[on - 1].key;
+                    say("GBA GAME IN SLOT 2: " + gbaSlotChoices[on - 1].name);
+                }
+                else { cfg.gbaSlot.clear(); say("THAT GBA GAME COULD NOT BE READ"); }
+                cfg.Save(opt.config);
+                break;
+            }
+            case M_HM_ANYWHERE:
+                hmAnywhere.on = cfg.hmAnywhere = !hmAnywhere.on;
+                cfg.Save(opt.config);
+                Achievements::SetCheats(cheatsInUse());
+                break;
+            case M_EXP_ALL:
+                expAll.on = cfg.expAll = !expAll.on;
+                cfg.Save(opt.config);
+                Achievements::SetCheats(cheatsInUse());
+                break;
+            case M_PERFECT_IVS:
+                cfg.perfectIvs = !cfg.perfectIvs;
+                cfg.Save(opt.config);
+                Achievements::SetCheats(cheatsInUse());
+                break;
+            case M_NO_EVS:
+                cfg.noEvs = !cfg.noEvs;
+                cfg.Save(opt.config);
+                Achievements::SetCheats(cheatsInUse());
+                break;
+            case M_UNDO_LOAD:
+                pendingState = undoLoadState;
+                goPage(PAGE_LOAD_CONFIRM, M_BACK);
+                hit = -1;
+                break;
+            case M_RETRY_BATTLE:
+                pendingState = battleRetryState;
+                goPage(PAGE_LOAD_CONFIRM, M_BACK);
+                hit = -1;
+                break;
+            case M_UNDO_TURN:
+            {
+                const auto blob = turnStates.menuWas ? turnStates.last : turnStates.now;
+                const bool kept = blob && StateSlots::Save(turnUndoState, [&](const std::string& temporary) {
+                    FILE* f = fopen(temporary.c_str(), "wb");
+                    if (!f) return false;
+                    bool ok = fwrite(blob->data(), 1, blob->size(), f) == blob->size();
+                    return fclose(f) == 0 && ok;
+                });
+                if (kept)
+                {
+                    pendingState = turnUndoState;
+                    goPage(PAGE_LOAD_CONFIRM, M_BACK);
+                }
+                hit = -1;
+                break;
+            }
             case M_AUTO_STATE:
                 cfg.autoState = !cfg.autoState;
                 cfg.Save(opt.config);
@@ -8589,9 +9008,22 @@ int main(int argc, char** argv)
         // The ROM says per scene whether it wants both screens (the intro movie).
         if (singleScreenRom && !opt.layoutGiven)
             layout.mode = *singleScreenFlag ? preSingleLayout : LayoutMode::Merged;
+        const bool battleSceneNow = std::strncmp(scene.name, "battle", 6) == 0 ||
+            (funcWatchOn && (funcWatch.Ran(bw2.battle, 2) || funcWatch.Ran(pt.battle, 2)));
+        Layout effectiveLayout = layout;
+        const bool battleLayoutOn = !cfg.battleLayout.empty() && battleSceneNow && !opt.layoutGiven && !singleScreenRom;
+        if (battleLayoutOn) effectiveLayout.mode = LayoutFromName(cfg.battleLayout).mode;
+        {
+            static bool was = false;
+            if (battleLayoutOn != was)
+            {
+                was = battleLayoutOn;
+                fprintf(stderr, "[layout] battle layout %s (%s)\n", was ? "on" : "off", cfg.battleLayout.c_str());
+            }
+        }
         SDL_Rect rects[2];
-        LayoutRects(layout, outW, outH, rects);
-        const bool merged = layout.mode == LayoutMode::Merged;
+        LayoutRects(effectiveLayout, outW, outH, rects);
+        const bool merged = effectiveLayout.mode == LayoutMode::Merged;
         {
             static const float aspectValue[] = { 0.0f, 16.0f / 9, 16.0f / 10, 3.0f / 2, 4.0f / 3 };
             g_mergedAspect = aspectValue[std::clamp(cfg.aspect, 0, 4)];
@@ -8799,6 +9231,8 @@ int main(int argc, char** argv)
                     else
                     {
                         const int l = dsZoom.Cycle();
+                        cfg.zoomLevel = l;
+                        cfg.Save(opt.config);
                         fprintf(stderr, "[zoom] step %d at frame %u\n", l, (unsigned)frame);
                         char t[32];
                         snprintf(t, sizeof t, "ZOOM %gX", dsZoom.Factor(l));
@@ -8811,6 +9245,17 @@ int main(int argc, char** argv)
                 dsZoomSX = dsZoomSY = 0;
                 dsZoomLooking = onField && !close && dsZoom.level > 0;
                 melonDS::Wide.Zoom = testZoom > 1 ? (onField ? testZoom : 1.0f) : dsZoom.zoom;
+                {
+                    static const float testBattleZoom = getenv("SSR_TEST_BATTLE_ZOOM") ? std::max(1.0f, (float)atof(getenv("SSR_TEST_BATTLE_ZOOM"))) : 1.0f;
+                    static float battleZoomNow = 1.0f;
+                    static const float steps[3] = { 1.0f, 1.25f, 1.5f };
+                    const bool inBwBattle = wantWide && funcWatchOn && !pt.on && funcWatch.Ran(bw2.battle, 2);
+                    const float target = !inBwBattle ? 1.0f : testBattleZoom > 1 ? testBattleZoom : steps[std::clamp(cfg.battleZoom, 0, 2)];
+                    if (!inBwBattle) battleZoomNow = 1.0f;
+                    else if (!paused) battleZoomNow += (target - battleZoomNow) * 0.12f;
+                    if (std::fabs(battleZoomNow - target) < 0.003f) battleZoomNow = target;
+                    if (battleZoomNow > 1.0f) melonDS::Wide.Zoom = std::max(melonDS::Wide.Zoom, battleZoomNow);
+                }
                 melonDS::Wide.LookX = dsZoom.lookX;
                 melonDS::Wide.LookY = dsZoom.lookY;
             }
@@ -9042,7 +9487,7 @@ int main(int argc, char** argv)
                         fprintf(stderr, "[touch] %d,%d: picture %.0f,%.0f, scene %s: %s %d,%d\n", mouseX, mouseY, bx, by,
                                 scene.name, touching ? "touch screen" : "nothing", touching ? touchX : -1, touching ? touchY : -1);
                 }
-                else if (LayoutTouch(layout, rects, mouseX, mouseY, touchX, touchY)) touching = true;
+                else if (LayoutTouch(effectiveLayout, rects, mouseX, mouseY, touchX, touchY)) touching = true;
             }
             wasMouseDown = !opt.headless && mouseNow;
             if (curDX != 0 || curDY != 0 || curPress)
@@ -9583,6 +10028,10 @@ int main(int argc, char** argv)
             else nds->ReleaseScreen();
 
             emuSpeed = speed;
+            emuTapSlow = ffTapSlow;
+            ffMusicWanted = !boundlessPresentation && FfMusic::Supported() && !cfg.ffMute && !cfg.ffMusicFast && !opt.lockstep;
+            gameMusic.Songs = ffMusicWanted;
+            if (ffMusicWanted) ffMusic.Prepare(*nds);
             if (nds->GPU.GPU3D.InterpolationEnabled != interpNow)
             {
                 nds->GPU.GPU3D.InterpolationEnabled = interpNow;
@@ -9873,10 +10322,10 @@ int main(int argc, char** argv)
             battleSubmenuLast = rc_current_frame() + (unsigned)std::max(0, emuSpeed - 1);
         if (top && bot && !paused) focus.Update(top, bot, fieldNow, appBottom);
         sceneMark(0);
-        layout.swapped = focus.Swapped();
+        effectiveLayout.swapped = focus.Swapped();
         // While the touch cursor is in use the bottom screen has to be big enough to aim at.
-        if (!merged && focus.mode == 0 && frame < cursorShownUntil) layout.swapped = true;
-        LayoutRects(layout, outW, outH, rects);
+        if (!merged && focus.mode == 0 && frame < cursorShownUntil) effectiveLayout.swapped = true;
+        LayoutRects(effectiveLayout, outW, outH, rects);
         if (!paused)
         {
             // A new layout has to be asked for a few frames in a row before it replaces the
@@ -10203,9 +10652,10 @@ int main(int argc, char** argv)
             audioWasFastForward = audioFastForward;
         }
         const bool inBattle = std::strncmp(scene.name, "battle", 6) == 0;
-#ifdef SSR_POKEDAISY
-        const bool pdInBattleNow = inBattle ||
+        const bool battleActiveNow = inBattle ||
             (funcWatchOn && (funcWatch.Ran(bw2.battle, 2) || funcWatch.Ran(pt.battle, 2)));
+#ifdef SSR_POKEDAISY
+        const bool pdInBattleNow = battleActiveNow;
         const bool pdOnOverworldNow = !menu.open && !pdInBattleNow &&
             (!strcmp(scene.name, "top") || !strcmp(scene.name, "underground")) &&
             (funcWatchOn ? (scene.wide || (pt.on && funcWatch.Ran(pt.field, 16))) : fieldActive());
@@ -10225,13 +10675,98 @@ int main(int argc, char** argv)
             }
         }
 #endif
+        if (!paused && frame % 30 == 0)
+            dsPartyStats.Tick(*nds, cfg.perfectIvs, cfg.noEvs, battleActiveNow);
+        if (battleActiveNow && !battleRetryWas && !opt.noSave && !opt.lockstep && frame > 60)
+        {
+            static std::atomic<bool> writing{ false };
+            if (!writing.load())
+            {
+                Savestate st;
+                if (nds->DoSavestate(&st) && !st.Error)
+                {
+                    st.Finish();
+                    auto blob = std::make_shared<std::vector<uint8_t>>(4 + (size_t)st.Length());
+                    memcpy(blob->data(), &frame, 4);
+                    memcpy(blob->data() + 4, st.Buffer(), st.Length());
+                    writing = true;
+                    RunInBackground([blob, path = battleRetryState, at = frame]() {
+                        const bool kept = StateSlots::Save(path, [&](const std::string& temporary) {
+                            FILE* f = fopen(temporary.c_str(), "wb");
+                            if (!f) return false;
+                            bool ok = fwrite(blob->data(), 1, blob->size(), f) == blob->size();
+                            ok = fclose(f) == 0 && ok;
+                            return ok;
+                        });
+                        fprintf(stderr, "[battle-retry] %s frame=%u\n", kept ? "kept" : "failed", at);
+                        writing = false;
+                    });
+                }
+            }
+        }
+        if (battleActiveNow != battleRetryWas) turnStates.Clear();
+        if (battleActiveNow && !opt.lockstep)
+        {
+            const bool command = std::strcmp(scene.name, "battle-cmd") == 0 ||
+                (bw2.battleCommand >= 0 && funcWatch.Ran(bw2.battleCommand, 1));
+            const bool moves = std::strcmp(scene.name, "battle-moves") == 0 ||
+                (bw2.battleMove >= 0 && funcWatch.Ran(bw2.battleMove, 1));
+            if (command || moves) turnStates.menuAt = frame;
+            else if (frame - turnStates.menuAt > 90) turnStates.turnPlayed = true;
+            if (command && !turnStates.menuWas && (turnStates.turnPlayed || !turnStates.now))
+            {
+                Savestate st;
+                if (nds->DoSavestate(&st) && !st.Error)
+                {
+                    st.Finish();
+                    auto blob = std::make_shared<std::vector<uint8_t>>(4 + (size_t)st.Length());
+                    memcpy(blob->data(), &frame, 4);
+                    memcpy(blob->data() + 4, st.Buffer(), st.Length());
+                    turnStates.last = turnStates.now;
+                    turnStates.now = blob;
+                    turnStates.turnPlayed = false;
+                    fprintf(stderr, "[undo-turn] kept frame=%u (%s)\n", frame,
+                        turnStates.last ? "and the last turn's" : "first turn");
+                }
+            }
+            turnStates.menuWas = command;
+        }
+        battleRetryWas = battleActiveNow;
         if (speed > 1 && inBattle != ffInBattle && !ffAudio.Empty())
         {
             ffAudio.Clear();
             if (audio) SDL_ClearQueuedAudio(audio);
         }
         ffInBattle = inBattle;
-        if (speed > 1 && boundlessPresentation)
+        const bool steadyMusic = (speed > 1 || ffTapSlow) && emuMusicOn && !cfg.ffMusicFast;
+        if (steadyMusic)
+        {
+            if (!ffAudio.Empty()) ffAudio.Clear();
+            got = std::min(emuMusicGot, (int)(audioBuf.size() / 2));
+            if (got > 0) memcpy(audioBuf.data(), musicBuf.data(), (size_t)got * 4);
+            ffLastMs = 0;
+        }
+        else if (speed > 1 && cfg.ffMusicFast)
+        {
+            if (!ffAudio.Empty()) ffAudio.Clear();
+            const int want = std::clamp((int)(frameTime * ffRefreshes * 48000 + 0.5), 1, (int)(audioBuf.size() / 2));
+            if (got > 1 && got != want)
+            {
+                static std::vector<int16_t> squeeze;
+                squeeze.assign(audioBuf.begin(), audioBuf.begin() + (size_t)got * 2);
+                for (int i = 0; i < want; i++)
+                {
+                    const double at = (double)i * (got - 1) / std::max(1, want - 1);
+                    const int a = (int)at, b = std::min(a + 1, got - 1);
+                    const double f = at - a;
+                    for (int ch = 0; ch < 2; ch++)
+                        audioBuf[(size_t)i * 2 + ch] = (int16_t)std::lround(squeeze[(size_t)a * 2 + ch] * (1.0 - f) + squeeze[(size_t)b * 2 + ch] * f);
+                }
+                got = want;
+            }
+            ffLastMs = 0;
+        }
+        else if (speed > 1 && boundlessPresentation)
         {
             if (!ffAudio.Empty()) ffAudio.Clear();
             got = boundlessAudio.Pull(audioBuf.data(), got, frameTime * ffRefreshes, 48000);
@@ -10254,9 +10789,9 @@ int main(int argc, char** argv)
 
         if (audio && got > 0)
         {
-            if (speed > 1)
+            if (speed > 1 && !steadyMusic)
             {
-                // In fast forward, FastForwardAudio has already extracted one frame's worth of audio.
+                // In fast forward, FastForwardAudio / fast resample has already produced one frame's worth of audio.
                 // Queue directly without running through AudioStretch, preventing stutter, distortion, and CPU overhead.
                 audioOut.assign(audioBuf.begin(), audioBuf.begin() + (size_t)got * 2);
                 if (cfg.ffMute)
@@ -10282,7 +10817,7 @@ int main(int argc, char** argv)
                     if (dt < 0.25) audioSlow += (std::min(dt / frameTime, 4.0) - audioSlow) * 0.03;
                 }
                 audioTick = t;
-                const double slowdown = AudioQueueSlowdown(audioSlow, queued);
+                const double slowdown = AudioQueueSlowdown(steadyMusic ? 1.0 : audioSlow, queued);
                 audioOut.clear();
                 audioStretch.Process(audioBuf.data(), got, slowdown, audioOut);
                 // VOLUME: scaled here, after the game's own mixing (silence at OFF, still queued, so
@@ -10609,11 +11144,14 @@ int main(int argc, char** argv)
                 }
                 if (menuPage == PAGE_CDETAIL || menuPage == PAGE_CINFO) menuNote.clear();
                 if (menuPage == PAGE_BACKUPS) menuNote = "NEWEST FIRST. CHOOSE A BACKUP TO REVIEW BEFORE RESTORING.";
+                if (menuPage == PAGE_MEMORY_LINK) menuNote = "CHOOSE A BLACK OR WHITE SAVE TO LINK MEMORIES INTO THIS GAME.";
+                if (menuPage == PAGE_LINK_CONFIRM && !linkCandidateName.empty())
+                    menuNote = linkCandidateName + ". " + UiLang::Tr("REPLACES PREVIOUSLY LINKED MEMORIES WHERE THE TWO DIFFER. YOUR SAVE IS BACKED UP FIRST.");
                 if (menuPage == PAGE_RESTORE_CONFIRM && restoreChoice >= 0 && restoreChoice < (int)saveBackups.size())
                     menuNote = saveBackups[restoreChoice].label + ". " + UiLang::Tr("RESTORES THIS GAME'S SAVE AND RESTARTS IT. CURRENT SAVE KEPT AS BEFORE-RESTORE.SAV.");
                 if (menuPage == PAGE_LOAD_CONFIRM)
                     menuNote = "YOUR CARTRIDGE SAVE IS KEPT. SAVING IN-GAME AFTER LOADING AN OLD STATE CAN STILL REPLACE NEWER PROGRESS.";
-                wideMenu = menuPage == PAGE_CHEATS || menuPage == PAGE_CDETAIL || menuPage == PAGE_CINFO || menuPage == PAGE_CSEARCH || menuPage == PAGE_BACKUPS || menuPage == PAGE_RESTORE_CONFIRM || menuPage == PAGE_LOAD_CONFIRM;
+                wideMenu = menuPage == PAGE_CHEATS || menuPage == PAGE_CDETAIL || menuPage == PAGE_CINFO || menuPage == PAGE_CSEARCH || menuPage == PAGE_BACKUPS || menuPage == PAGE_RESTORE_CONFIRM || menuPage == PAGE_LOAD_CONFIRM || menuPage == PAGE_MEMORY_LINK || menuPage == PAGE_LINK_CONFIRM;
                 needCpuDim = opt.headless || (!opt.shotDir.empty() && (opt.shotAt.count(frame) || g_sceneShots.count(frame) || (opt.shotEvery && frame % opt.shotEvery == 0)));
             }
         }
@@ -11007,6 +11545,7 @@ int main(int argc, char** argv)
         if (Host::SaveWrites != flushedWrites) { flushedWrites = Host::SaveWrites; quietFrames = 0; }
         else if (quietFrames < 1000) quietFrames++;
         const bool flushNow = frame % 120 == 0 || (Host::SaveIsDirty && quietFrames == 15);
+        GbaSlot::Flush(false);
         if (!opt.noSave && flushNow && !FlushSave(opt.save))
             say("SAVE FAILED - CHECK DISK SPACE AND SAVE FOLDER");
         if (!opt.noSave && frame && frame % (60 * 60 * 30) == 0) BackupSave(opt.save, opt.backupDir); // (about every half hour)
@@ -11031,8 +11570,9 @@ int main(int argc, char** argv)
     };
     exitStep("saving");
     saveAutomatic();
+    GbaSlot::Flush(true);
     if (!opt.noSave && !FlushSave(opt.save) && !opt.headless)
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "FullDex save failed",
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "NoSplitNX save failed",
             "Your latest progress could not be written reliably. Check disk space and save-folder permissions. Keep the save and .tmp files for recovery.", window);
 #ifdef __SWITCH__
     // Closing the sound has now and then never returned on the Switch (the game hung at
@@ -11100,6 +11640,9 @@ int main(int argc, char** argv)
 #endif
         SDL_Quit();
     }
+    ffMusic.End();
+    ffMusic.copy.reset();
+    std::vector<uint8_t>().swap(ffMusic.state);
 #ifdef __SWITCH__
     exitStep("console");
     nds.reset();

@@ -49,6 +49,10 @@ public:
 
     bool Saving;
 
+    // ssrecomp: the console's main memory is left out of this state, both ways; whoever makes it
+    // copies the memory themselves (fast forward's music copy, frontend/ff_music.h).
+    bool MainRAMApart = false;
+
     u32 CurSection;
 
     void Section(const char* magic);
