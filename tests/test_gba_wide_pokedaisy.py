@@ -10,7 +10,7 @@ MGBA_CORE_H = r'''#pragma once
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-typedef uint32_t color_t;
+typedef uint32_t mColor;
 enum mPlatform { mPLATFORM_NONE = -1, mPLATFORM_GBA = 0, mPLATFORM_GB = 1 };
 struct mCore {
     void* board;
@@ -97,7 +97,7 @@ MGBA_GB_SW_H = r'''#pragma once
 #include <mgba/internal/gb/gb.h>
 struct GBVideoSoftwareRenderer {
     struct GBVideoRenderer d;
-    color_t* outputBuffer;
+    mColor* outputBuffer;
     size_t outputBufferStride;
     uint32_t palette[64];
     uint8_t lookup[64];

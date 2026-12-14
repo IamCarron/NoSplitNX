@@ -3107,36 +3107,36 @@ static struct GBVideoRenderer* gbmHooked;
 static struct GB* gbmGb;
 static int gbmMode, gbmWhy, gbmSince = 1 << 20;   // gbmSince: frames since a menu was last hidden
 static uint32_t gbmBattleMode;   // wBattleMode, (WRAM bank << 16) | address; 0 = not known: shapes alone decide
-static color_t gbmKept[10 * 8 * GBM_W];   // rows 8-17 of the last hidden action menu
+static mColor gbmKept[10 * 8 * GBM_W];   // rows 8-17 of the last hidden action menu
 static bool gbmHaveKept;
 
 static inline uint8_t gbmCell(const uint8_t* map, int c, int r) { return map[r * 32 + c]; }
 
-static inline color_t* gbmPx(struct GBVideoSoftwareRenderer* r, int x, int y) {
+static inline mColor* gbmPx(struct GBVideoSoftwareRenderer* r, int x, int y) {
     return &r->outputBuffer[y * r->outputBufferStride + x];
 }
 
 /** Whether two 8 x 8 cells of the finished frame are the same picture. */
 static bool gbmSameCell(struct GBVideoSoftwareRenderer* r, int c0, int r0, int c1, int r1) {
     for (int y = 0; y < 8; y++)
-        if (memcmp(gbmPx(r, c0 * 8, r0 * 8 + y), gbmPx(r, c1 * 8, r1 * 8 + y), 8 * sizeof(color_t))) return false;
+        if (memcmp(gbmPx(r, c0 * 8, r0 * 8 + y), gbmPx(r, c1 * 8, r1 * 8 + y), 8 * sizeof(mColor))) return false;
     return true;
 }
 
 static void gbmCopyCell(struct GBVideoSoftwareRenderer* r, int dc, int dr, int sc, int sr) {
-    for (int y = 0; y < 8; y++) memcpy(gbmPx(r, dc * 8, dr * 8 + y), gbmPx(r, sc * 8, sr * 8 + y), 8 * sizeof(color_t));
+    for (int y = 0; y < 8; y++) memcpy(gbmPx(r, dc * 8, dr * 8 + y), gbmPx(r, sc * 8, sr * 8 + y), 8 * sizeof(mColor));
 }
 
 #ifdef COLOR_16_BIT
-static inline int gbmCh(color_t c, int k) { return k == 0 ? (c >> 11) & 31 : k == 1 ? ((c >> 5) & 63) >> 1 : c & 31; }
-static inline color_t gbmMake(int a, int b, int c) { return (color_t) ((a << 11) | ((b << 1 | b >> 4) << 5) | c); }
+static inline int gbmCh(mColor c, int k) { return k == 0 ? (c >> 11) & 31 : k == 1 ? ((c >> 5) & 63) >> 1 : c & 31; }
+static inline mColor gbmMake(int a, int b, int c) { return (mColor) ((a << 11) | ((b << 1 | b >> 4) << 5) | c); }
 #else
-static inline int gbmCh(color_t c, int k) { return (c >> (k * 8)) & 0xFF; }
-static inline color_t gbmMake(int a, int b, int c) { return (color_t) (0xFF000000u | (uint32_t) c << 16 | (uint32_t) b << 8 | (uint32_t) a); }
+static inline int gbmCh(mColor c, int k) { return (c >> (k * 8)) & 0xFF; }
+static inline mColor gbmMake(int a, int b, int c) { return (mColor) (0xFF000000u | (uint32_t) c << 16 | (uint32_t) b << 8 | (uint32_t) a); }
 #endif
 
 /** [a] toward [b] by [t] / 256. */
-static color_t gbmMix(color_t a, color_t b, int t) {
+static mColor gbmMix(mColor a, mColor b, int t) {
     int v[3];
     for (int k = 0; k < 3; k++) v[k] = gbmCh(a, k) + (gbmCh(b, k) - gbmCh(a, k)) * t / 256;
 #ifdef COLOR_16_BIT
@@ -3146,19 +3146,19 @@ static color_t gbmMix(color_t a, color_t b, int t) {
 #endif
 }
 
-static int gbmLuma(color_t c) { return gbmCh(c, 0) * 3 + gbmCh(c, 1) * 6 + gbmCh(c, 2); }
+static int gbmLuma(mColor c) { return gbmCh(c, 0) * 3 + gbmCh(c, 1) * 6 + gbmCh(c, 2); }
 
 /** The sign (pk_wide.c's SIGN_* shapes) at the right of the empty box, in its ink and paper; the screen with the
  * buttons ([up]: the top one) lit in a colour between them, nearer the paper. */
 static void gbmSign(struct GBVideoSoftwareRenderer* r, bool up) {
-    color_t paper = *gbmPx(r, 2 * 8 + 4, 14 * 8 + 4), ink = paper;
+    mColor paper = *gbmPx(r, 2 * 8 + 4, 14 * 8 + 4), ink = paper;
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 8; x++) {
-            color_t c = *gbmPx(r, 2 * 8 + x, 12 * 8 + y);
+            mColor c = *gbmPx(r, 2 * 8 + x, 12 * 8 + y);
             if (gbmLuma(c) < gbmLuma(ink)) ink = c;
         }
     if (ink == paper) { gbmWhy = 3; return; }
-    color_t soft = gbmMix(ink, paper, 128), lit = gbmMix(ink, paper, 176), softLit = gbmMix(ink, lit, 128);
+    mColor soft = gbmMix(ink, paper, 128), lit = gbmMix(ink, paper, 176), softLit = gbmMix(ink, lit, 128);
     static const char CORNER[3][4] = { ".ao", "aob", "obi" };
     const int w = 18, h = 11, gap = 3;
     int x0 = 19 * 8 - 3 - w, y0 = 13 * 8 + (32 - (2 * h + gap)) / 2;
@@ -3168,7 +3168,7 @@ static void gbmSign(struct GBVideoSoftwareRenderer* r, bool up) {
             for (int x = 0; x < w; x++) {
                 int cx = x < w - 1 - x ? x : w - 1 - x, cy = y < h - 1 - y ? y : h - 1 - y;
                 char k = cx < 3 && cy < 3 ? CORNER[cy][cx] : cx == 0 || cy == 0 ? 'o' : 'i';
-                color_t* p = gbmPx(r, x0 + x, y0 + s * (h + gap) + y);
+                mColor* p = gbmPx(r, x0 + x, y0 + s * (h + gap) + y);
                 if (k == 'o') *p = ink;
                 else if (k == 'a') *p = soft;
                 else if (k == 'b') *p = on ? softLit : soft;
@@ -3221,13 +3221,13 @@ static void gbmFinish(struct GBVideoRenderer* renderer) {
         bool typeBox = false;
         for (int row = 8; row <= 11 && !typeBox; row++) typeBox = gbmCell(map, 0, row) == 0x79 || gbmCell(map, 0, row) == 0x7C;
         if (!typeBox) {
-            for (int y = 0; y < 80; y++) memcpy(&gbmKept[y * GBM_W], gbmPx(r, 0, 64 + y), GBM_W * sizeof(color_t));
+            for (int y = 0; y < 80; y++) memcpy(&gbmKept[y * GBM_W], gbmPx(r, 0, 64 + y), GBM_W * sizeof(mColor));
             gbmHaveKept = true;
         }
         gbmHidden = 160;
     } else if (moves) {
         if (!gbmHaveKept) { gbmWhy = 2; return; }
-        for (int y = 0; y < 80; y++) memcpy(gbmPx(r, 0, 64 + y), &gbmKept[y * GBM_W], GBM_W * sizeof(color_t));
+        for (int y = 0; y < 80; y++) memcpy(gbmPx(r, 0, 64 + y), &gbmKept[y * GBM_W], GBM_W * sizeof(mColor));
         gbmHidden = 320;
     } else {
         // Between the two menus (going back from the moves) the game shows the empty box for a few frames: the sign stays.
