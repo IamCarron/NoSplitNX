@@ -223,6 +223,17 @@ public:
         flyList = false;
         repelList = false;
         flyAsk = flyStage = scenicAsk = 0;
+        ownAutoRun = false;
+        if (!isGb && game.title)
+        {
+            std::string lo;
+            for (const char* p = game.title; *p; ++p)
+                lo.push_back((*p >= 'A' && *p <= 'Z') ? (char)(*p + ('a' - 'A')) : *p);
+            ownAutoRun = lo.find("soulgold") != std::string::npos ||
+                         lo.find("odyssey") != std::string::npos ||
+                         lo.find("heart and soul") != std::string::npos ||
+                         lo.find("heart & soul") != std::string::npos;
+        }
         job = JOB_NONE;
         snapTick = 0;
         hudDrawnKey = 0;
@@ -344,6 +355,17 @@ public:
 #ifdef GBAW_POKEDAISY
         companionOpen = quickOpen = flyList = repelList = false;
         flyAsk = flyStage = scenicAsk = 0;
+        ownAutoRun = false;
+        if (!isGb && game.title)
+        {
+            std::string lo;
+            for (const char* p = game.title; *p; ++p)
+                lo.push_back((*p >= 'A' && *p <= 'Z') ? (char)(*p + ('a' - 'A')) : *p);
+            ownAutoRun = lo.find("soulgold") != std::string::npos ||
+                         lo.find("odyssey") != std::string::npos ||
+                         lo.find("heart and soul") != std::string::npos ||
+                         lo.find("heart & soul") != std::string::npos;
+        }
         job = JOB_NONE;
         hudDrawnKey = 0;
         prevRepelSteps = -1;
@@ -402,7 +424,7 @@ public:
     bool AutoRunEnabled() const
     {
 #ifdef GBAW_POKEDAISY
-        return active && settings.autoRun;
+        return active && (ownAutoRun || settings.autoRun);
 #else
         return false;
 #endif
@@ -411,7 +433,7 @@ public:
     void SetAutoRun(bool on)
     {
 #ifdef GBAW_POKEDAISY
-        if (!active) return;
+        if (!active || ownAutoRun) return;
         settings.autoRun = on;
         pd_settings_save(&settings, settingsPath.c_str());
 #else
@@ -466,7 +488,14 @@ public:
 #ifdef GBAW_POKEDAISY
         if (active && !AnyMenuOpen())
         {
-            if (settings.autoRun && (keys & 0xF0u) && pk_wide_scene() == PK_WIDE_SCENE_FIELD && !snap.inBattle)
+            const int fieldFlags = isGb ? 0 : pk_field_observe(core);
+            const bool canAutoRun = isGb
+                ? !snap.inBattle
+                : ((fieldFlags & PK_FIELD_KNOWN)
+                    ? !(fieldFlags & (PK_FIELD_LOCKED | PK_FIELD_BATTLE | PK_FIELD_BIKE | PK_FIELD_SURF | PK_FIELD_WINDOW))
+                    : !snap.inBattle);
+            if (settings.autoRun && !ownAutoRun && (keys & 0xF0u) && !(keys & 1u) &&
+                pk_wide_scene() == PK_WIDE_SCENE_FIELD && canAutoRun)
                 keys |= (1u << 1); // K_B
             if (injectKeyFrames > 0)
             {
@@ -985,6 +1014,7 @@ private:
     bool wildWasOff = false;
     bool freeFlight = false, takeOff = false;
     bool itemsOk = false, bikeOk = false;
+    bool ownAutoRun = false;
     bool gbWildHeld = false;
     int gbTake = 0;
 

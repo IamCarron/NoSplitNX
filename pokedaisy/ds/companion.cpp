@@ -53,6 +53,10 @@ const char* ds_canonical_sha1(const char* digest){
   // has checked are accepted.
   if(!std::strcmp(digest,"1492557711d8cd46628fe3eeceae1dec52d33e70"))return heartGoldSha1;  // HeartGold (IPKE rev 0)
   if(!std::strcmp(digest,"d94d02ec44c8e2dfc9b744bb888cb64c49678dc2"))return black2Sha1;     // Black 2 (IREO rev 0)
+  // Platinum's other CPUE carts: ARM9 byte for byte rev 1's and every global where rev 1 has it,
+  // a few files changed (USA rev 0) or moved (Europe rev 10).
+  if(!std::strcmp(digest,"ce81046eda7d232513069519cb2085349896dec7"))return sha1;            // Platinum (CPUE rev 0)
+  if(!std::strcmp(digest,"8d15cd443d4e83e20493c79d3f9dc408c4f51ae0"))return sha1;            // Platinum (CPUE rev 10)
   // The German carts as dumped for a Retroid Pocket Nova, each run with its save there.
   if(!std::strcmp(digest,"eac6055e1facbb9378ffe0a83129bf275c748c07"))return port_digest("IPKD");  // HeartGold (IPKD rev 0)
   if(!std::strcmp(digest,"277a11721d79f85d97abbf16683cf9fafef528db"))return port_digest("IPGD");  // SoulSilver (IPGD rev 0)

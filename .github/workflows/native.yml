@@ -25,4 +25,10 @@ jobs:
           fi
           sudo apt-get install -y cmake ninja-build g++ clang pkg-config libsdl2-dev libpng-dev zlib1g-dev
       - name: Run unit test suite
-        run: python -m unittest discover -s tests -v
+        run: |
+          python3 -m unittest discover -s tests -v
+          mkdir -p /tmp/nosplitnx-ci-tests
+          g++ -std=c++17 -O2 -Wall -Wextra -Icommon tests/rom_identity_test.cpp -o /tmp/nosplitnx-ci-tests/rom_identity_test
+          /tmp/nosplitnx-ci-tests/rom_identity_test
+          g++ -std=c++17 -O2 -Wall -Wextra -Icommon tests/launcher_identity_test.cpp -o /tmp/nosplitnx-ci-tests/launcher_identity_test
+          /tmp/nosplitnx-ci-tests/launcher_identity_test /tmp/nosplitnx-ci-tests/launcher_fixture

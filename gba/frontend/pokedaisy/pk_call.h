@@ -11,6 +11,9 @@ struct mCore;
 /** Calls Thumb function [fn] with r0-r3 = [args]; 1 once it returned ([r0], if given, = what it returned), 0 if it
  * couldn't run now ([pk_call_safe]) or never returned. A GBA core only. */
 int pk_call(struct mCore* core, uint32_t fn, const uint32_t args[4], uint32_t* r0);
+/** Calls Thumb function [fn] with [nargs] (0..8) arguments: r0-r3 plus stack words [sp+0], [sp+4], ... (8-byte
+ * aligned; SP restored on return). 1 once it returned, 0 if unavailable/unsafe/timed out. A GBA core only. */
+int pk_call_args(struct mCore* core, uint32_t fn, const uint32_t* args, int nargs, uint32_t* r0);
 /** Whether the game's code can be called now: parked on a `b .`, or waiting for VBlank at its main loop's depth. */
 int pk_call_safe(struct mCore* core);
 /** The step cap of this thread's pk_calls (2,000,000; the co-op save's call raises it: pk_coop_after.c); 0 = the default. */

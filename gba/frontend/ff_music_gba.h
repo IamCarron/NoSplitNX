@@ -57,18 +57,42 @@ struct Songs
 
 inline Songs Locate(const std::vector<uint8_t>& rom)
 {
-    struct Sig { const char* pattern; int tableLdr; uint32_t headerXor; };
-    // (m4aSongNumStart: agbcc's, gcc's (Emerald Rogue), newer expansion's with its ident check, Monomyth's. Heart and
-    // Soul's alternate table is left out.)
+    struct Sig { const char* pattern; int tableLdr; uint32_t headerXor; int viaCall; const char* callee; };
+    // (m4aSongNumStart: Epsilon Emerald's gcc wrapper before agbcc's, agbcc's, gcc's (Emerald Rogue),
+    // newer expansion's with its ident check, Monomyth's. Heart and Soul's alternate table is left out.)
     static const Sig sigs[] = {
-        { "00b50004074a0849400b401883885900c918890089180a680168101c00f0a2fb", 6, 0 },
-        { "00b5..4b0004400bc018828853009b18..4a9b000168d058........01bc0047", 2, 0 },
-        { "00b5..4a03045b0b9b1899884a005218..4992008858..4a416b914202d11968........01bc0047", 2, 0 },
-        { "00b50004..4a..49400b401883885900c918890089180a680168802000064140101c", 6, 0x80000000u },
+        { "00b581b00004000c6946........00990968........01b001bc0047", 4, 0, 10, "0004400b..4a" },
+        { "00b50004074a0849400b401883885900c918890089180a680168101c00f0a2fb", 6, 0, -1, nullptr },
+        { "00b5..4b0004400bc018828853009b18..4a9b000168d058........01bc0047", 2, 0, -1, nullptr },
+        { "00b5..4a03045b0b9b1899884a005218..4992008858..4a416b914202d11968........01bc0047", 2, 0, -1, nullptr },
+        { "00b50004..4a..49400b401883885900c918890089180a680168802000064140101c", 6, 0x80000000u, -1, nullptr },
     };
     Songs s;
     auto u16 = [&](size_t o) { return (uint32_t)(rom[o] | rom[o + 1] << 8); };
     auto u32 = [&](size_t o) { return rom[o] | rom[o + 1] << 8 | rom[o + 2] << 16 | (uint32_t)rom[o + 3] << 24; };
+    auto matchAt = [&](size_t i, const char* pat) {
+        const size_t n = strlen(pat) / 2;
+        if (i + n > rom.size()) return false;
+        auto nib = [](char c) { return c == '.' ? 0 : c <= '9' ? c - '0' : c - 'a' + 10; };
+        for (size_t k = 0; k < n; k++)
+        {
+            const char a = pat[k * 2], b = pat[k * 2 + 1];
+            const int va = nib(a), vb = nib(b);
+            if (a != '.' && ((rom[i + k] >> 4) & 0xF) != va) return false;
+            if (b != '.' && (rom[i + k] & 0xF) != vb) return false;
+        }
+        return true;
+    };
+    auto calleeOf = [&](size_t fn, const Sig& sig) -> long {
+        const size_t at = fn + (size_t)sig.viaCall;
+        if (at + 4 > rom.size()) return -1;
+        const uint32_t hi = u16(at), lo = u16(at + 2);
+        if ((hi >> 11) != 0x1E || (lo >> 11) != 0x1F) return -1;
+        const int32_t off = (((int32_t)(hi & 0x7FF) << 21) >> 9) | (int32_t)((lo & 0x7FF) << 1);
+        const long target = (long)at + 4 + off;
+        if (target < 0 || !sig.callee || !matchAt((size_t)target, sig.callee)) return -1;
+        return target;
+    };
     for (const Sig& sig : sigs)
     {
         const size_t n = strlen(sig.pattern) / 2;
@@ -85,10 +109,12 @@ inline Songs Locate(const std::vector<uint8_t>& rom)
         {
             size_t j = 0;
             while (j < n && (rom[i + j] & mask[j]) == val[j]) j++;
-            if (j == n) at = (long)i;
+            if (j == n && (sig.viaCall < 0 || calleeOf(i, sig) >= 0)) at = (long)i;
         }
         if (at < 0) continue;
-        const size_t ins = at + sig.tableLdr;
+        const long fnForTable = sig.viaCall < 0 ? at : calleeOf((size_t)at, sig);
+        if (fnForTable < 0) continue;
+        const size_t ins = (size_t)fnForTable + (size_t)sig.tableLdr;
         if (u16(ins) >> 11 != 0x09) return s;
         const size_t lit = ((ins + 4) & ~(size_t)3) + (u16(ins) & 0xFF) * 4;
         if (lit + 4 > rom.size()) return s;

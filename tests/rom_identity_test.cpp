@@ -15,9 +15,9 @@ int main(int argc, char** argv)
             const auto id = f.Identify();
             assert(id.build == &build && id.originalCode == code && id.familyCode == "IREO");
             assert(id.saveBytes == 0x100000 && id.boundlessCandidate);
-            f.arm9[0] ^= 1;
+            f.arm9[build.crcFrom] ^= 1;
             assert(!f.Identify().build && f.Identify().boundlessCandidate);
-            f.arm9[0] ^= 1;
+            f.arm9[build.crcFrom] ^= 1;
         }
         assert(!f.Identify(256u << 20).build);
         f.header[0x1E] = 1;

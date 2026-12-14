@@ -7,7 +7,10 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 MGBA_CORE_H = r'''#pragma once
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+typedef uint32_t color_t;
 enum mPlatform { mPLATFORM_NONE = -1, mPLATFORM_GBA = 0, mPLATFORM_GB = 1 };
 struct mCore {
     void* board;
@@ -56,6 +59,9 @@ enum GBModel { GB_MODEL_AUTODETECT = 0, GB_MODEL_DMG = 0x00, GB_MODEL_SGB = 0x20
 struct GBVideoRenderer {
     void (*writePalette)(struct GBVideoRenderer*, int index, uint16_t value);
     void (*writeVRAM)(struct GBVideoRenderer*, uint16_t address);
+    void (*drawRange)(struct GBVideoRenderer*, int startX, int endX, int y);
+    void (*finishFrame)(struct GBVideoRenderer*);
+    uint8_t* sgbAttributes;
 };
 struct GB {
     struct {
@@ -69,6 +75,7 @@ struct GB {
         struct GBVideoRenderer* renderer;
         uint8_t* vram;
         uint16_t ly;
+        int32_t frameCounter;
         struct { uint8_t raw[160]; } oam;
     } video;
     enum GBModel model;
@@ -82,6 +89,7 @@ enum GBRegister {
     GB_REG_SCX  = 0x43,
     GB_REG_WY   = 0x4A,
     GB_REG_WX   = 0x4B,
+    GB_REG_SVBK = 0x70,
 };
 '''
 
@@ -89,8 +97,13 @@ MGBA_GB_SW_H = r'''#pragma once
 #include <mgba/internal/gb/gb.h>
 struct GBVideoSoftwareRenderer {
     struct GBVideoRenderer d;
+    color_t* outputBuffer;
+    size_t outputBufferStride;
     uint32_t palette[64];
     uint8_t lookup[64];
+    uint8_t scx;
+    uint8_t scy;
+    bool sgbBorders;
     enum GBModel model;
 };
 '''

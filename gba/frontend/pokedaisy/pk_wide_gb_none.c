@@ -15,3 +15,10 @@ int pk_wide_gb_wants_close(void) { return 0; }
 int pk_wide_gb_last_mode(void) { return 0; }
 int pk_wide_gb_last_score(void) { return 0; }
 int pk_wide_gb_last_torn(void) { return 0; }
+int pk_wide_gb_in_battle(void) { return 0; }
+int pk_wide_gb_in_menu(void) { return 0; }
+void pk_battle_menu_gb_hide(struct mCore* core, int mode, uint32_t battleMode) {
+    (void) core; (void) mode; (void) battleMode;
+}
+int pk_battle_menu_gb_hidden(void) { return 0; }
+int pk_battle_menu_gb_sign_why(void) { return 0; }

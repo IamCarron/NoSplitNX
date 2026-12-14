@@ -6,6 +6,7 @@
 #include "pk_nds_field.h"
 #include "pk_nds_ports_gen.h"
 
+#include <stddef.h>
 #include <string.h>
 
 #include <unordered_map>
@@ -142,8 +143,10 @@ static const PkNdsFieldGame ORIGIN_HEARTGOLD = {
     0,
     // Its battle manager (0x274 bytes, made by its overlay 14's battle init, which gOverlayTemplate_Battle runs): its
     // touch screen's controller at +0x238, whose +0x10 is the input handler while the battle waits for the player (headless:
-    // 0x0220368D at the commands and the moves, 0x02203B61 at the party after a faint, 0 while the turn plays).
-    0x02255BAC, 0x238, 0x10,
+    // 0x0220368D at the commands and the moves, 0x02203B61 at the party after a faint, 0 while the turn plays). Its
+    // UI object at +0x234 runs the waiting panel's handler at +0x57C: 0x02202445 the commands, 0x02202F4D the moves
+    // (0x02202955 the bag, 0x0220270D the party; a wild and a trainer battle headless).
+    0x02255BAC, 0x238, 0x10, 0x234, 0x57C, 0x02202445, 0x02202F4D,
 };
 
 // Black (USA / Europe, IRBO rev 0): no decomp, so from headless captures (nds_dump dumps of the field, a text box, the X
@@ -337,6 +340,52 @@ static std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> cartRates;
 static uint32_t checkedData, checkedMap;
 static int checked;
 
+// OTHER VERSION (pk_nds_field_set_other_version): by map header id, the loaded EncounterData's slots that differ between
+// the two versions, (offset, this game's species, the other's); the frames until the next roll.
+struct OtherSlot { uint32_t offset; uint16_t own, other; };
+static std::unordered_map<uint32_t, std::vector<OtherSlot>> otherSlots;
+static int otherRollIn;
+static uint32_t otherRng = 0x9E3779B9u;
+
+void pk_nds_field_set_other_version(const int32_t* quads, int n)
+{
+    otherSlots.clear();
+    for (int i = 0; i < n; i++)
+        otherSlots[(uint32_t) quads[4 * i]].push_back({ (uint32_t) quads[4 * i + 1], (uint16_t) quads[4 * i + 2], (uint16_t) quads[4 * i + 3] });
+    otherRollIn = 0;
+}
+
+// A u16 in RAM, through the aligned word.
+static uint16_t read16(uint32_t (*read32)(uint32_t), uint32_t a)
+{
+    return (uint16_t) (read32(a & ~3u) >> ((a & 2) * 8));
+}
+
+static void write16(uint32_t (*read32)(uint32_t), void (*write32)(uint32_t, uint32_t), uint32_t a, uint16_t v)
+{
+    int shift = (a & 2) * 8;
+    uint32_t w = read32(a & ~3u);
+    write32(a & ~3u, (w & ~(0xFFFFu << shift)) | ((uint32_t) v << shift));
+}
+
+// Every ~2 s on the free field: each differing slot of the loaded table set to one version's species or the other's, a
+// coin flip each, so an encounter's slot is either game's about half the time. Only a slot holding one of the two is
+// touched (the table is that map's), and a new map loads its own table anyway.
+static void rollOtherVersion(uint32_t (*read32)(uint32_t), void (*write32)(uint32_t, uint32_t), uint32_t table, uint32_t map)
+{
+    if (otherSlots.empty() || --otherRollIn > 0) return;
+    otherRollIn = 120;
+    auto it = otherSlots.find(map);
+    if (it == otherSlots.end()) return;
+    for (const OtherSlot& s : it->second) {
+        uint16_t now = read16(read32, table + s.offset);
+        if (now != s.own && now != s.other) continue;
+        otherRng = otherRng * 1664525u + 1013904223u;
+        uint16_t want = (otherRng >> 31) ? s.other : s.own;
+        if (now != want) write16(read32, write32, table + s.offset, want);
+    }
+}
+
 void pk_nds_field_set_rates(const int32_t* triples, int n)
 {
     cartRates.clear();
@@ -360,9 +409,38 @@ int pk_nds_origin_heartgold(const uint8_t* rom, uint32_t romLen)
     return (uint32_t) (w[0] | w[1] << 8 | w[2] << 16 | (uint32_t) w[3] << 24) == ORIGIN_HEARTGOLD_SIG;
 }
 
+// Boundless Black 2 (BoundlessBlack2.kt): Black 2 edited in place under the game code IMWE, its ARM9 stored again at
+// the cart's end with 167 KB of added code. Retail's ARM9 with hooks, every overlay and static where Black 2 has it (a
+// new game played headless: the field, a trainer battle's commands, PC anywhere, EXPAND's counts as retail's), so it
+// runs on Black 2's table. Told by the header's title, ARM9 offset and size (v1.0 / v1.0.8 0x900A4, v1.0.9 0x902A4, the
+// Definitive Edition 0x93D90 - its field overlays edited in place, StartMenuEvent, ScriptEvent, FldSkill_* and
+// FieldEventCheck at Black 2's addresses - the Overworld Encounters add-on 0x91564 (v1.0.9's code but three calls in
+// overlay 36), v1.0.10 0x910A4 or a game kit's build: pk_nds_field_set_kit_arm9): another size gets no table. v1.1.0
+// stored its ARM9 at 0x1D176000, 0x920A4 bytes; a kit's size is taken at either offset (KitBoundless's arm9Offset).
+static uint32_t kitArm9Size;
+
+void pk_nds_field_set_kit_arm9(uint32_t size)
+{
+    kitArm9Size = size >= 0x80000u && size <= 0x200000u ? size : 0;
+}
+
+int pk_nds_boundless_black2(const uint8_t* rom, uint32_t romLen)
+{
+    if (!rom || romLen < 0x30 || memcmp(rom + 0xC, "IMWE", 4) != 0 || rom[0x1E] != 0) return 0;
+    if (memcmp(rom, "POKEMON B2", 10) != 0) return 0;
+    const uint8_t* o = rom + 0x20;
+    const uint8_t* z = rom + 0x2C;
+    uint32_t size = (uint32_t) (z[0] | z[1] << 8 | z[2] << 16 | (uint32_t) z[3] << 24);
+    uint32_t offset = (uint32_t) (o[0] | o[1] << 8 | o[2] << 16 | (uint32_t) o[3] << 24);
+    if (offset == 0x1D176000u) return size == 0x920A4u || (kitArm9Size != 0 && size == kitArm9Size);
+    return offset == 0x1D0DA000u &&
+        (size == 0x900A4u || size == 0x902A4u || size == 0x93D90u || size == 0x91564u || size == 0x910A4u || (kitArm9Size != 0 && size == kitArm9Size));
+}
+
 const PkNdsFieldGame* pk_nds_field_game_rom(const uint8_t* rom, uint32_t romLen)
 {
     if (pk_nds_origin_heartgold(rom, romLen)) return &ORIGIN_HEARTGOLD;
+    if (pk_nds_boundless_black2(rom, romLen)) return &BLACK2_US;
     if (!rom || romLen < 0x20) return 0;
     return pk_nds_field_game((const char*) rom + 0xC, rom[0x1E]);
 }
@@ -479,23 +557,34 @@ static int pageIn(const PkNdsTouchApp* apps, int n, uint32_t (*read32)(uint32_t)
     return 0;
 }
 
-// HeartGold / SoulSilver: a script's menu on the touch screen (the PC's DEPOSIT / WITHDRAW / MOVE, a move tutor's list:
-// scrcmd's MenuExec). The field's touch screen is a SysTask at FieldSystem +0xD8 (ov01_021F6B00: its data's first byte
-// the mode, 3 while a script holds the touch screen); its data +4 is the script's own SysTask, whose data's first word is
-// its state: 1 a text box, 7 MenuExec's menu being set up, 8 it waiting for a pick (headless: the PC job on the player's
-// save, 0 on the field, 1 / 8 / 1 at its text, its menu and the boxes). Struct offsets, not addresses: the same in
-// every language. A SysTask's data is at +0x10 (sys_task.h).
+// HeartGold / SoulSilver: a script's screen on the touch screen. The field's touch screen is a SysTask at FieldSystem
+// +0xD8 (ov01_021F69C0); its data's first byte is the mode, the second its phase: 1 up and running, 2-5 the previous
+// mode's screen going (the mode byte still names it), 6-7 the new one coming in. Its modes (ov01_02206C60's table, and
+// who asks for each: ov01_021F6A9C's callers in pret/pokeheartgold): 0 the X menu, 1 SAVE (from the X menu, which its
+// own rule covers), 2 a Poke Mart's list (shop_menu.c: the items and CANCEL all on the touch screen, the top screen only
+// the field), 3 a script's menu (below), 4 the Dowsing Machine, 5 the bank's amount (ScrCmd_BankTransaction: a number
+// pad, BACK / CONFIRM / QUIT), 6 and 7 screens that stay up while the player walks (7 the Union Room's), 8 the
+// Pokegear's. Mode 3: the script's own SysTask at data +4 (ov27_0225C434), whose data's first word is its state
+// (ov27_0225D4D4's table): 1 idle / a text box, 3 GetMenuChoice's YES / NO being set up ("Would you like to cut it?"),
+// 4 it waiting for a tap, 5 the tapped button's press (then 6: the answer handed back), 7 MenuExec's menu being set up
+// (the PC's DEPOSIT / WITHDRAW / MOVE, a move tutor's list), 8 it waiting for a pick, 9 the picked button's press (12
+// frames: headless, SEE YA! in the PC job's menu), 10 the pick handed back. A Mart and the bank were headless on the
+// player's HeartGold save (their scripts run through nds_dump): mode 2 / 5 at phase 1 while the list / the pad waits.
+// Struct offsets, not addresses: the same in every language. A SysTask's data is at +0x10 (sys_task.h).
 static int fieldScriptMenu(const PkNdsTouchRules* t, uint32_t (*read32)(uint32_t), uint32_t fs)
 {
     if (!t->offFieldTouch) return 0;
     uint32_t task = read32(fs + t->offFieldTouch);
     uint32_t data = inMainRam(task) ? read32(task + 0x10) : 0;
-    if (!inMainRam(data) || (read32(data) & 0xFF) != 3) return 0;
+    if (!inMainRam(data)) return 0;
+    const uint32_t head = read32(data), mode = head & 0xFF, phase = (head >> 8) & 0xFF;
+    if (mode == 2 || mode == 5) return phase == 1;
+    if (mode != 3) return 0;
     uint32_t sub = read32(data + 4);
     uint32_t subData = inMainRam(sub) ? read32(sub + 0x10) : 0;
     if (!inMainRam(subData)) return 0;
     uint32_t state = read32(subData);
-    return state == 7 || state == 8;
+    return (state >= 3 && state <= 5) || (state >= 7 && state <= 9);
 }
 
 // [child]'s app is on a page all on the touch screen.
@@ -558,6 +647,88 @@ struct PortTables {
     std::vector<PkNdsGen5Touch> touch5;
 };
 
+// One port's tables, each from its base cart's: HeartGold US, Platinum US rev 1, Black / Black 2 US.
+static PkNdsFieldGame game4(const PkNdsPort4& r, int callSet)
+{
+    PkNdsFieldGame g = HEARTGOLD_US;
+    g.name = r.name;
+    g.fieldSystemPtr = r.fieldSystemPtr;
+    g.battleTemplate = r.battleTemplate;
+    g.fieldMapMain = r.fieldMapMain;
+    g.currentBgm = r.soundWork + 0xBEBFC;
+    g.seqPlayers = r.seqPlayer;
+    g.callSet = callSet;
+    return g;
+}
+
+// Platinum builds: the US rev 1 table, callSet 300 + n (pk_nds_call.cpp's portPlatinumFns).
+static PkNdsFieldGame game4p(const PkNdsPort4P& r, int callSet)
+{
+    PkNdsFieldGame g = PLATINUM_US_REV1;
+    g.name = r.name;
+    g.fieldSystemPtr = r.fieldSystemPtr;
+    g.battleTemplate = r.battleTemplate;
+    g.fieldMapMain = r.fieldMapMain;
+    g.currentBgm = r.soundSystem + 0xBCD0C;
+    g.seqPlayers = r.seqPlayer;
+    g.callSet = callSet;
+    return g;
+}
+
+static PkNdsFieldGame game5(const PkNdsPort5& r, int callSet)
+{
+    PkNdsFieldGame g = r.sequel ? BLACK2_US : BLACK_US;
+    g.name = r.name;
+    g.fieldSystemPtr = r.gameSystem;
+    g.currentBgm = r.bgmStack;
+    g.seqPlayers = r.seqPlayer;
+    g.callSet = callSet;
+    g.bgmDepth = r.bgmStack - 0xC;
+    return g;
+}
+
+static bool touch4(const PkNdsPort4& r, const PkNdsFieldGame* g, PkNdsTouchRules* out)
+{
+    if (!r.startMenu || !r.partyInit || !r.optionsInit || !r.dexInit) return false;
+    PkNdsTouchRules t = {};
+    t.game = g;
+    t.startMenuTask = r.startMenu;
+    t.offBattleInput = 0x19C;
+    t.offPanelShown = 0x4D0;
+    t.touchOnly[0] = { r.partyInit, 0 };
+    t.touchOnly[1] = { r.optionsInit, 0, OPTIONS_OVERLAY_HGSS };
+    t.touchOnly[2] = { r.dexInit, (1u << 0) | (1u << 2) | (1u << 5) | (1u << 6), 0 };
+    t.offMenuInputState = 0x10C;
+    t.offFieldTouch = 0xD8;
+    *out = t;
+    return true;
+}
+
+// Platinum's: no X menu task to follow, HeartGold's battle panels, the party and options as top-screen pages.
+static bool touch4p(const PkNdsPort4P& r, const PkNdsFieldGame* g, PkNdsTouchRules* out)
+{
+    if (!r.partyInit || !r.optionsInit) return false;
+    PkNdsTouchRules t = {};
+    t.game = g;
+    t.offBattleInput = 0x19C;
+    t.offPanelShown = 0x4D0;
+    t.topOnly[0] = { r.partyInit, 0 };
+    t.topOnly[1] = { r.optionsInit, 0, OPTIONS_OVERLAY_PLATINUM };
+    *out = t;
+    return true;
+}
+
+static bool touch5(const PkNdsPort5& r, const PkNdsFieldGame* g, PkNdsGen5Touch* out)
+{
+    if (!r.startMenuEvent) return false;
+    PkNdsGen5Touch t = r.sequel ? PkNdsGen5Touch{ nullptr, 0, { 165, 186, 140, 0 }, 0x1C4, 0xBC, 0xA4 }
+                                : PkNdsGen5Touch{ nullptr, 0, { 91, 111, 68, 0 }, 0x180, 0xB0, 0x98 };
+    t.game = g;
+    t.startMenuEvent = r.startMenuEvent;
+    *out = t;
+    return true;
+}
+
 static const PortTables& ports()
 {
     static const PortTables t = [] {
@@ -565,83 +736,87 @@ static const PortTables& ports()
         p.games4.reserve(PK_NDS_PORTS4_COUNT);
         p.games4p.reserve(PK_NDS_PORTS4P_COUNT);
         p.games5.reserve(PK_NDS_PORTS5_COUNT);
-        for (int i = 0; i < PK_NDS_PORTS4_COUNT; i++) {
-            const PkNdsPort4& r = PK_NDS_PORTS4[i];
-            PkNdsFieldGame g = HEARTGOLD_US;
-            g.name = r.name;
-            g.fieldSystemPtr = r.fieldSystemPtr;
-            g.battleTemplate = r.battleTemplate;
-            g.fieldMapMain = r.fieldMapMain;
-            g.currentBgm = r.soundWork + 0xBEBFC;
-            g.seqPlayers = r.seqPlayer;
-            g.callSet = 100 + i;
-            p.games4.push_back(g);
-        }
-        // Platinum builds: the US rev 1 table, callSet 300 + n (pk_nds_call.cpp's portPlatinumFns).
-        for (int i = 0; i < PK_NDS_PORTS4P_COUNT; i++) {
-            const PkNdsPort4P& r = PK_NDS_PORTS4P[i];
-            PkNdsFieldGame g = PLATINUM_US_REV1;
-            g.name = r.name;
-            g.fieldSystemPtr = r.fieldSystemPtr;
-            g.battleTemplate = r.battleTemplate;
-            g.fieldMapMain = r.fieldMapMain;
-            g.currentBgm = r.soundSystem + 0xBCD0C;
-            g.seqPlayers = r.seqPlayer;
-            g.callSet = 300 + i;
-            p.games4p.push_back(g);
-        }
-        for (int i = 0; i < PK_NDS_PORTS5_COUNT; i++) {
-            const PkNdsPort5& r = PK_NDS_PORTS5[i];
-            PkNdsFieldGame g = r.sequel ? BLACK2_US : BLACK_US;
-            g.name = r.name;
-            g.fieldSystemPtr = r.gameSystem;
-            g.currentBgm = r.bgmStack;
-            g.seqPlayers = r.seqPlayer;
-            g.callSet = 200 + i;
-            g.bgmDepth = r.bgmStack - 0xC;
-            p.games5.push_back(g);
-        }
+        for (int i = 0; i < PK_NDS_PORTS4_COUNT; i++) p.games4.push_back(game4(PK_NDS_PORTS4[i], 100 + i));
+        for (int i = 0; i < PK_NDS_PORTS4P_COUNT; i++) p.games4p.push_back(game4p(PK_NDS_PORTS4P[i], 300 + i));
+        for (int i = 0; i < PK_NDS_PORTS5_COUNT; i++) p.games5.push_back(game5(PK_NDS_PORTS5[i], 200 + i));
         // After both reserves, so these pointers stay put.
-        for (int i = 0; i < PK_NDS_PORTS4_COUNT; i++) {
-            const PkNdsPort4& r = PK_NDS_PORTS4[i];
-            if (!r.startMenu || !r.partyInit || !r.optionsInit || !r.dexInit) continue;
-            PkNdsTouchRules t = {};
-            t.game = &p.games4[i];
-            t.startMenuTask = r.startMenu;
-            t.offBattleInput = 0x19C;
-            t.offPanelShown = 0x4D0;
-            t.touchOnly[0] = { r.partyInit, 0 };
-            t.touchOnly[1] = { r.optionsInit, 0, OPTIONS_OVERLAY_HGSS };
-            t.touchOnly[2] = { r.dexInit, (1u << 0) | (1u << 2) | (1u << 5) | (1u << 6), 0 };
-            t.offMenuInputState = 0x10C;
-            t.offFieldTouch = 0xD8;
-            p.touch4.push_back(t);
-        }
-        // Platinum's: no X menu task to follow, HeartGold's battle panels, the party and options as top-screen pages.
-        for (int i = 0; i < PK_NDS_PORTS4P_COUNT; i++) {
-            const PkNdsPort4P& r = PK_NDS_PORTS4P[i];
-            if (!r.partyInit || !r.optionsInit) continue;
-            PkNdsTouchRules t = {};
-            t.game = &p.games4p[i];
-            t.offBattleInput = 0x19C;
-            t.offPanelShown = 0x4D0;
-            t.topOnly[0] = { r.partyInit, 0 };
-            t.topOnly[1] = { r.optionsInit, 0, OPTIONS_OVERLAY_PLATINUM };
-            p.touch4.push_back(t);
-        }
-        for (int i = 0; i < PK_NDS_PORTS5_COUNT; i++) {
-            const PkNdsPort5& r = PK_NDS_PORTS5[i];
-            if (!r.startMenuEvent) continue;
-            PkNdsGen5Touch t = r.sequel ? PkNdsGen5Touch{ nullptr, 0, { 165, 186, 140, 0 }, 0x1C4, 0xBC, 0xA4 }
-                                        : PkNdsGen5Touch{ nullptr, 0, { 91, 111, 68, 0 }, 0x180, 0xB0, 0x98 };
-            t.game = &p.games5[i];
-            t.startMenuEvent = r.startMenuEvent;
-            p.touch5.push_back(t);
-        }
+        PkNdsTouchRules r;
+        PkNdsGen5Touch r5;
+        for (int i = 0; i < PK_NDS_PORTS4_COUNT; i++)
+            if (touch4(PK_NDS_PORTS4[i], &p.games4[i], &r)) p.touch4.push_back(r);
+        for (int i = 0; i < PK_NDS_PORTS4P_COUNT; i++)
+            if (touch4p(PK_NDS_PORTS4P[i], &p.games4p[i], &r)) p.touch4.push_back(r);
+        for (int i = 0; i < PK_NDS_PORTS5_COUNT; i++)
+            if (touch5(PK_NDS_PORTS5[i], &p.games5[i], &r5)) p.touch5.push_back(r5);
         return p;
     }();
     return t;
 }
+
+// A game kit's DS cart (pk_nds_field_set_kit, docs/plans/game-kits.md): one port row given at run time, looked up after
+// every built-in cart. callSet 100 / 300 / 200 + PK_NDS_KIT_PORT, a number no list of ports reaches.
+static_assert(PK_NDS_PORTS4_COUNT < PK_NDS_KIT_PORT && PK_NDS_PORTS4P_COUNT < PK_NDS_KIT_PORT && PK_NDS_PORTS5_COUNT < PK_NDS_KIT_PORT,
+              "a port's callSet runs into the game kit's");
+static_assert(offsetof(PkNdsPort4, taskRunScripts) - offsetof(PkNdsPort4, fieldSystemPtr) == 4 * (PK_NDS_PORT4_WORDS - 1), "PkNdsPort4's words");
+static_assert(offsetof(PkNdsPort4P, journalSaveData) - offsetof(PkNdsPort4P, fieldSystemPtr) == 4 * (PK_NDS_PORT4P_WORDS - 1), "PkNdsPort4P's words");
+static_assert(offsetof(PkNdsPort5, skillUse) - offsetof(PkNdsPort5, gameSystem) == 4 * (PK_NDS_PORT5_WORDS - 1), "PkNdsPort5's words");
+
+static struct {
+    int base;   // PK_NDS_KIT_*; 0 = none
+    PkNdsPort4 r4;
+    PkNdsPort4P r4p;
+    PkNdsPort5 r5;
+    PkNdsFieldGame game;
+    bool touch;
+    PkNdsTouchRules touch4;
+    PkNdsGen5Touch touch5;
+} kit;
+
+int pk_nds_field_set_kit(int base, const char code[4], int revision, const uint32_t* words, int count)
+{
+    kit.base = 0;
+    if (base == 0 || !code) return 1;
+    static const int WORDS[] = { 0, PK_NDS_PORT4_WORDS, PK_NDS_PORT4P_WORDS, PK_NDS_PORT5_WORDS, PK_NDS_PORT5_WORDS };
+    if (base < PK_NDS_KIT_HEARTGOLD || base > PK_NDS_KIT_BLACK2 || !words || count != WORDS[base]) return 0;
+    // Every word is a main RAM address or 0 (the app checks them as the kit is read; checked again here).
+    for (int i = 0; i < count; i++)
+        if (words[i] && !(words[i] >= 0x02000000u && words[i] < 0x02400000u)) return 0;
+    if (base == PK_NDS_KIT_HEARTGOLD) {
+        kit.r4 = {};
+        memcpy(kit.r4.code, code, 4);
+        kit.r4.revision = revision;
+        kit.r4.name = "game kit";
+        memcpy(&kit.r4.fieldSystemPtr, words, sizeof(uint32_t) * count);
+        kit.game = game4(kit.r4, 100 + PK_NDS_KIT_PORT);
+        kit.touch = touch4(kit.r4, &kit.game, &kit.touch4);
+    } else if (base == PK_NDS_KIT_PLATINUM) {
+        kit.r4p = {};
+        memcpy(kit.r4p.code, code, 4);
+        kit.r4p.revision = revision;
+        kit.r4p.name = "game kit";
+        memcpy(&kit.r4p.fieldSystemPtr, words, sizeof(uint32_t) * count);
+        kit.game = game4p(kit.r4p, 300 + PK_NDS_KIT_PORT);
+        kit.touch = touch4p(kit.r4p, &kit.game, &kit.touch4);
+    } else {
+        kit.r5 = {};
+        memcpy(kit.r5.code, code, 4);
+        kit.r5.revision = revision;
+        kit.r5.name = "game kit";
+        kit.r5.sequel = base == PK_NDS_KIT_BLACK2;
+        memcpy(&kit.r5.gameSystem, words, sizeof(uint32_t) * count);
+        kit.game = game5(kit.r5, 200 + PK_NDS_KIT_PORT);
+        kit.touch = touch5(kit.r5, &kit.game, &kit.touch5);
+    }
+    kit.base = base;
+    return 1;
+}
+
+const PkNdsPort4* pk_nds_field_kit4(void) { return kit.base == PK_NDS_KIT_HEARTGOLD ? &kit.r4 : nullptr; }
+const PkNdsPort4P* pk_nds_field_kit4p(void) { return kit.base == PK_NDS_KIT_PLATINUM ? &kit.r4p : nullptr; }
+const PkNdsPort5* pk_nds_field_kit5(void) { return kit.base >= PK_NDS_KIT_BLACK ? &kit.r5 : nullptr; }
+
+static const char* kitCode() { return kit.base == PK_NDS_KIT_HEARTGOLD ? kit.r4.code : kit.base == PK_NDS_KIT_PLATINUM ? kit.r4p.code : kit.r5.code; }
+static int kitRevision() { return kit.base == PK_NDS_KIT_HEARTGOLD ? kit.r4.revision : kit.base == PK_NDS_KIT_PLATINUM ? kit.r4p.revision : kit.r5.revision; }
 
 static const PkNdsFieldGame* portGame(const char code[4], int revision)
 {
@@ -652,6 +827,7 @@ static const PkNdsFieldGame* portGame(const char code[4], int revision)
         if (memcmp(code, PK_NDS_PORTS4P[i].code, 4) == 0 && revision == PK_NDS_PORTS4P[i].revision) return &p.games4p[i];
     for (int i = 0; i < PK_NDS_PORTS5_COUNT; i++)
         if (memcmp(code, PK_NDS_PORTS5[i].code, 4) == 0 && revision == PK_NDS_PORTS5[i].revision) return &p.games5[i];
+    if (kit.base && memcmp(code, kitCode(), 4) == 0 && revision == kitRevision()) return &kit.game;
     return 0;
 }
 
@@ -687,6 +863,7 @@ static const PkNdsGen5Touch* gen5Touch(const PkNdsFieldGame* g)
         if (t.game == g) return &t;
     for (const PkNdsGen5Touch& t : ports().touch5)
         if (t.game == g) return &t;
+    if (kit.base >= PK_NDS_KIT_BLACK && kit.touch && kit.touch5.game == g) return &kit.touch5;
     return nullptr;
 }
 
@@ -714,6 +891,7 @@ static const PkNdsTouchRules* touchRules(const PkNdsFieldGame* g)
         if (r.game == g) return &r;
     for (const PkNdsTouchRules& r : ports().touch4)
         if (r.game == g) return &r;
+    if (kit.base && kit.base <= PK_NDS_KIT_PLATINUM && kit.touch && kit.touch4.game == g) return &kit.touch4;
     return nullptr;
 }
 
@@ -739,9 +917,14 @@ static int choicePanelLeft;
 // the touch screen's.
 static int battleTouch(const PkNdsFieldGame* g, const PkNdsTouchRules* t, uint32_t (*read32)(uint32_t), uint32_t child)
 {
-    // A battle of its own (Origin HeartGold): BATTLE BUTTONS can't steer its panels, so whatever waits for a tap is the
-    // touch screen's.
-    if (g->battleManagerPtr) return managedBattleInput(g, read32) ? PK_NDS_FIELD_TOUCH : 0;
+    // A battle of its own (Origin HeartGold): its commands and moves sit where HeartGold's do, so BATTLE BUTTONS press
+    // them; anything else waiting for a tap (the party, a prompt) is the touch screen's.
+    if (g->battleManagerPtr) {
+        if (!managedBattleInput(g, read32)) return 0;
+        uint32_t panels = read32(read32(g->battleManagerPtr) + g->offBattlePanels);
+        uint32_t fn = inMainRam(panels) ? read32(panels + g->offPanelFn) : 0;
+        return fn == g->commandsFn || fn == g->movesFn ? PK_NDS_FIELD_TOUCH_BATTLE_MENU : PK_NDS_FIELD_TOUCH;
+    }
     uint32_t bs = read32(child + 0x1C);
     if (!inMainRam(bs)) return 0;
     uint32_t ctx = read32(bs + g->offBattleContext);
@@ -900,6 +1083,8 @@ static int holding5;
 void pk_nds_field_reset_wild(void)
 {
     holding = holding5 = checked = 0;
+    checkedData = checkedMap = 0;
+    heldData = heldMap = heldTable = heldZone5 = 0;
     gen5SwitchAsked = gen5ForgetAsked = 0;
     gen5SinceBattle = -1;
 }
@@ -1067,6 +1252,36 @@ const ExpGame EXP_GAMES[] = {
     {6, {{0x021AEEF0, 0x1A09, THUMB_NOP}, {0x021AEF76, 0x1C31, 0x2101}}, 2},   // White 2
 };
 
+// The other Gen 4 carts (2026-11-24): BtlCmd_CalcExpGain is the US carts' code byte for byte in each one's battle overlay
+// (Platinum's 16, HeartGold / SoulSilver's 12; found by its code with the BLs and literal pools masked, one match each),
+// at its own address, the three sites at the same offsets with the same bytes. By the game table's name: the German and
+// French HeartGold / SoulSilver share a table (and an address); Spain's two don't.
+struct ExpGen4Cart { const char* name; uint32_t calcExpGain; };
+const ExpGen4Cart EXP_GEN4_CARTS[] = {
+    {"Platinum (France)", 0x0224201C}, {"Platinum (Spain)", 0x0224203C},
+    {"HeartGold / SoulSilver (Germany)", 0x0223E680}, {"HeartGold / SoulSilver (France)", 0x0223E6C0},
+    {"HeartGold (Europe, rev 10)", 0x0223E6A0}, {"SoulSilver (Europe, rev 10)", 0x0223E6A0},
+    {"HeartGold (Spain)", 0x0223E6C0}, {"SoulSilver (Spain)", 0x0223E6E0},
+    {"HeartGold (Italy)", 0x0223E640}, {"SoulSilver (Italy)", 0x0223E640},
+    {"HeartGold (Korea)", 0x0223F0A4}, {"SoulSilver (Korea)", 0x0223F0A4},
+    {"HeartGold (Japan)", 0x0223DBE8}, {"SoulSilver (Japan)", 0x0223DBE8},
+};
+
+ExpGame gen4CartExp(const PkNdsFieldGame* g)
+{
+    ExpGame e = {};
+    if (!g || !g->name || g->gen == 5) return e;
+    for (const ExpGen4Cart& c : EXP_GEN4_CARTS) {
+        if (strcmp(c.name, g->name) != 0) continue;
+        e.callSet = g->callSet;
+        e.sites[0] = {c.calcExpGain + 0x102, 0x9901, 0x2101};
+        e.sites[1] = {c.calcExpGain + 0x104, 0x1C20, 0x1C00};
+        e.sites[2] = {c.calcExpGain + 0x142, 0x9901, 0x2101};
+        e.n = 3;
+    }
+    return e;
+}
+
 // Gen 5: every foe-side BTL_POKEPARAM's who-fought-it list set to the mask's ids. The main module holds two BTL_POKECONs,
 // the clients' (+0xC8) and the server's (+0xC8 + 0xE8: the EXP routine's, through the server flow's +8), each a party a
 // client from +4, 0x1C bytes apart: { BTL_POKEPARAM* member[6], u32 count }; client 0 the player's, left alone.
@@ -1104,7 +1319,9 @@ bool pk_nds_exp_share_tick(const PkNdsFieldGame* g, int mode, uint32_t mask, boo
 {
     if (!g) return false;
     const ExpGame* e = nullptr;
-    for (const ExpGame& x : EXP_GAMES) if (x.callSet == g->callSet) e = &x;
+    const ExpGame cart = gen4CartExp(g);
+    if (cart.n) e = &cart;
+    else for (const ExpGame& x : EXP_GAMES) if (x.callSet == g->callSet) e = &x;
     if (!e) return false;
     auto r16 = [&](uint32_t a) { return (uint16_t) (read32(a & ~3u) >> ((a & 2) * 8)); };
     // FULL EXP's patch: all of the game's sites the game's (or ours) before anything changes.
@@ -1114,10 +1331,11 @@ bool pk_nds_exp_share_tick(const PkNdsFieldGame* g, int mode, uint32_t mask, boo
         orig &= now == e->sites[k].orig;
         ours &= now == e->sites[k].patched;
     }
+    (void) patched;
     if (mode == 2 && orig) {
         for (int k = 0; k < e->n; k++) write16(e->sites[k].addr, e->sites[k].patched);
         ours = true;
-    } else if (mode != 2 && patched && ours) {
+    } else if (mode != 2 && ours) {
         for (int k = 0; k < e->n; k++) write16(e->sites[k].addr, e->sites[k].orig);
         ours = false;
     }
@@ -1133,13 +1351,84 @@ bool pk_nds_exp_share_tick(const PkNdsFieldGame* g, int mode, uint32_t mask, boo
     return mode == 2 && ours;
 }
 
+// LEVEL CAP on the DS: the battle's own "level 100" checks made the cap's.
+// Gen 4 (pret's pokeplatinum BattleScript_GetExpTask / pokeheartgold Task_GetExp): a Pokémon gets EXP only while its level
+// != MAX_POKEMON_LEVEL (`cmp r0, #100; bne`) -> `cmp r0, #cap; bcc`, so none at or past the cap; Pokemon_ShouldLevelUp /
+// Pokemon_TryLevelUp (ARM9) stops at 100 (`cmp r1, #100; bls`, the next level) -> the cap, so a win that crosses it stops
+// there - with the whole win's EXP, which the task adds before that check: the level catches up when the cap moves, or when
+// the game works it out from the EXP (Pokemon_FromBoxPokemon, the day care's CalcLevelAndStats). That ARM9 function is
+// also the day care's (Platinum's overlay 5, HG / SS's get_egg.c): it's capped only while the battle's overlay holds our
+// bytes, and put back the first frame it doesn't; the day care runs from the field's scripts, never in a battle.
+// Gen 5 (no decomp; Black's overlay 93 read by hand): the EXP loop skips a Pokémon whose level >= 100 (`cmp r0, #100;
+// bge`) and the level-up step (one level a call) stops at 100 (`cmp r2, #100; blo`), returning without adding the rest of
+// the EXP - so the cap there is GBA's rule exactly: nothing at the cap, a crossing win's rest lost. White is Black's code
+// 0x20 higher, Black 2's overlay 167 by the same bytes, White 2 Black 2's 0x40 higher.
+namespace {
+struct CapSite { uint32_t addr; uint16_t orig; uint16_t patched; bool imm; bool arm9; };   // imm: the cap into the low byte
+struct CapGame { int callSet; CapSite sites[3]; int n; };
+const CapGame CAP_GAMES[] = {
+    {1, {{0x02249008, 0x2864, 0x2800, true, false}, {0x0224900A, 0xD100, 0xD300, false, false}, {0x02076B68, 0x2964, 0x2900, true, true}}, 3},
+    {2, {{0x02245A2C, 0x2864, 0x2800, true, false}, {0x02245A2E, 0xD100, 0xD300, false, false}, {0x02070E08, 0x2964, 0x2900, true, true}}, 3},
+    {3, {{0x021C5384, 0x2864, 0x2800, true, false}, {0x021D69C4, 0x2A64, 0x2A00, true, false}}, 2},   // Black (overlay 93)
+    {4, {{0x021C53A4, 0x2864, 0x2800, true, false}, {0x021D69E4, 0x2A64, 0x2A00, true, false}}, 2},   // White
+    {5, {{0x021A8E9C, 0x2864, 0x2800, true, false}, {0x021BC1C4, 0x2A64, 0x2A00, true, false}}, 2},   // Black 2 (overlay 167)
+    {6, {{0x021A8EDC, 0x2864, 0x2800, true, false}, {0x021BC204, 0x2A64, 0x2A00, true, false}}, 2},   // White 2
+};
+uint16_t capValue(const CapSite& s, int cap) { return s.imm ? (uint16_t) (s.patched | (cap & 0xFF)) : s.patched; }
+}
+
+int pk_nds_level_cap_tick(const PkNdsFieldGame* g, int cap, int written, uint32_t (*read32)(uint32_t),
+                          void (*write16)(uint32_t, uint16_t))
+{
+    if (!g) return 0;
+    const CapGame* e = nullptr;
+    for (const CapGame& x : CAP_GAMES) if (x.callSet == g->callSet) e = &x;
+    if (!e) return 0;
+    if (cap < 1 || cap > 99) cap = 0;
+    auto r16 = [&](uint32_t a) { return (uint16_t) (read32(a & ~3u) >> ((a & 2) * 8)); };
+    // The battle's sites (an overlay: there only in a battle) as the game has them, or ours at the written cap.
+    bool orig = true, ours = written != 0;
+    for (int k = 0; k < e->n; k++) {
+        if (e->sites[k].arm9) continue;
+        const uint16_t now = r16(e->sites[k].addr);
+        orig &= now == e->sites[k].orig;
+        ours &= written && now == capValue(e->sites[k], written);
+    }
+    auto arm9Ok = [&](int c) {   // every ARM9 site the game's (c = 0) or ours at c
+        for (int k = 0; k < e->n; k++)
+            if (e->sites[k].arm9 && r16(e->sites[k].addr) != (c ? capValue(e->sites[k], c) : e->sites[k].orig)) return false;
+        return true;
+    };
+    if (cap && (orig || (ours && written != cap)) && (arm9Ok(0) || (written && arm9Ok(written)))) {
+        for (int k = 0; k < e->n; k++) write16(e->sites[k].addr, capValue(e->sites[k], cap));
+        return cap;
+    }
+    if (cap && ours && written == cap) return cap;
+    // Off, or the battle's code gone: ours out (the overlay's bytes go with it; ARM9's are put back).
+    if (written) {
+        if (ours) for (int k = 0; k < e->n; k++) if (!e->sites[k].arm9) write16(e->sites[k].addr, e->sites[k].orig);
+        if (arm9Ok(written)) for (int k = 0; k < e->n; k++) if (e->sites[k].arm9) write16(e->sites[k].addr, e->sites[k].orig);
+    }
+    return 0;
+}
+
+/** The battle's app is past its battle and on to evolution: its state (OverlayManager +0x14) is 13 or 14 - Platinum's
+ * BATTLE_STATE_CHECK_EVOLUTION / WAIT_FOR_EVOLUTION, HeartGold's BSTATE_EVOLUTION_INIT / MAIN (the same numbers). The
+ * evolution scene runs in the battle's app after its BattleSystem is freed: read as a battle, EXPAND carried the battle's
+ * background out beside it (a player's Platinum report, 1.7.0 beta 1) and the battle reads went through the freed data. */
+static bool battleEvolving(uint32_t (*read32)(uint32_t), uint32_t child)
+{
+    uint32_t st = read32(child + 0x14);
+    return st == 13 || st == 14;
+}
+
 uint32_t pk_nds_battle_context(const PkNdsFieldGame* g, uint32_t (*read32)(uint32_t))
 {
     if (!g || g->gen == 5 || g->battleManagerPtr || !g->offBattleContext) return 0;
     uint32_t fs = read32(g->fieldSystemPtr);
     uint32_t pm = inMainRam(fs) ? read32(fs + g->offProcessManager) : 0;
     uint32_t child = inMainRam(pm) ? read32(pm + 4) : 0;
-    if (!inMainRam(child) || read32(child) != read32(g->battleTemplate)) return 0;
+    if (!inMainRam(child) || read32(child) != read32(g->battleTemplate) || battleEvolving(read32, child)) return 0;
     uint32_t bs = read32(child + 0x1C);   // the battle's OverlayManager: its data is the BattleSystem
     uint32_t ctx = inMainRam(bs) ? read32(bs + g->offBattleContext) : 0;
     return inMainRam(ctx) ? ctx : 0;
@@ -1161,7 +1450,7 @@ int pk_nds_battle_command(const PkNdsFieldGame* g, uint32_t (*read32)(uint32_t))
     uint32_t pm = read32(fs + g->offProcessManager);
     if (!inMainRam(pm)) return -1;
     uint32_t child = read32(pm + 4);
-    if (!inMainRam(child) || read32(child) != read32(g->battleTemplate)) return -1;
+    if (!inMainRam(child) || read32(child) != read32(g->battleTemplate) || battleEvolving(read32, child)) return -1;
     // The battle's OverlayManager: its data (+0x1C) is the BattleSystem.
     uint32_t bs = read32(child + 0x1C);
     if (!inMainRam(bs)) return -1;
@@ -1187,7 +1476,7 @@ int pk_nds_field_state(const PkNdsFieldGame* g, uint32_t (*read32)(uint32_t), vo
     const PkNdsTouchRules* touch = touchRules(g);
     if (inMainRam(child)) {
         // The battle's child process starts from gBattleApplicationTemplate (its template is copied in whole).
-        int battle = read32(child) == read32(g->battleTemplate);
+        int battle = read32(child) == read32(g->battleTemplate) && !battleEvolving(read32, child);
         bits |= battle ? PK_NDS_FIELD_BATTLE : PK_NDS_FIELD_MENU;
         // (A top-screen page wants no touch screen: the game alone, not side by side.)
         if (touch) bits |= battle ? battleTouch(g, touch, read32, child)
@@ -1204,8 +1493,9 @@ int pk_nds_field_state(const PkNdsFieldGame* g, uint32_t (*read32)(uint32_t), vo
     }
     // The X menu (HeartGold / SoulSilver: on the touch screen): its field task.
     if (touch && touch->startMenuTask && inMainRam(task) && read32(task + 4) == touch->startMenuTask) bits |= PK_NDS_FIELD_TOUCH;
-    // A script's menu on the touch screen (the PC's, a move tutor's): it floats in like the X menu (a player's report:
-    // PC anywhere's DEPOSIT / WITHDRAW never came up on one screen).
+    // A script's screen on the touch screen (the PC's menu, a move tutor's, a field move's YES / NO, a Poke Mart's list,
+    // the bank's number pad): it floats in like the X menu (players' reports: PC anywhere's DEPOSIT / WITHDRAW, and Cut's
+    // "cut it?", never came up on one screen).
     else if (touch && task && running && fieldScriptMenu(touch, read32, fs)) bits |= PK_NDS_FIELD_TOUCH;
     // WILD ENCOUNTERS: the current map's rates, held at 0 while it's off.
     uint32_t data = read32(fs + g->offMapHeaderData);
@@ -1244,6 +1534,8 @@ int pk_nds_field_state(const PkNdsFieldGame* g, uint32_t (*read32)(uint32_t), vo
             }
         }
         if (holding) bits |= PK_NDS_FIELD_WILD_HELD;
+        // OTHER VERSION: the loaded table (HeartGold / SoulSilver's EncounterData, its walking rate first).
+        else if (g->rateBytes) rollOtherVersion(read32, write32, data + g->offGrassRate, map);
     }
     uint32_t avatar = read32(fs + g->offPlayerAvatar);
     if (inMainRam(avatar)) {
@@ -1268,4 +1560,124 @@ void pk_nds_field_keep_start_menu(const PkNdsFieldGame* g, uint32_t (*read32)(ui
     uint32_t task = read32(fs + g->offTask);
     if (!inMainRam(task) || read32(task + 4) != t->startMenuTask) return;
     if (read32(fs + t->offMenuInputState) != 0) write32(fs + t->offMenuInputState, 0);
+}
+
+// EXPAND's margins in HeartGold / SoulSilver and Platinum. The field keeps the 4 map chunks round the player loaded and draws every
+// one's props (lamps, signs, buildings: map_prop_manager.c's ov01_021F3A3C) from the *current* area's models
+// (AreaDataManager, loaded per map header's areaDataBank). A chunk of another area - Saffron seen from Route 8, the gate
+// between them - had each prop whose model this area didn't load turned into model 0 (MapPropManager_LoadFromNARC), a
+// red and purple box. The screen never reaches those (the gate house itself, a model both areas load, is drawn right),
+// but EXPAND's wider box test lets the game draw them (a player's report). So for the frame, the model-0 props of a chunk
+// in another area are marked culled, as the game marks a prop it hides (MapProp.culled), and put back after it.
+// FieldSystem: location 0x20, mapLoadManager 0x2C, mapMatrix 0x30 (field_system.h). MapLoadManager: the 4 loaded maps'
+// pointers at 0x90, each with its matrix cell at 0x860 (-1 = none) and its MapPropManager at 0x868
+// (MapLoadManager_RenderLoadedMaps, ov01_021F630C); MapPropManager: 32 MapProps of 0x38 bytes, buildModel at 0, active
+// at 4, culled at 8. MapMatrix: matrix_id u8 at 2, the cells' map headers (u16) at 6. sMapHeaders: 24-byte MapHeaders,
+// areaDataBank at +1, matrixId at +4 - found once by its first three entries (EVERYWHERE and NOTHING: area 0, move models
+// 15, one matrix; UNION: area 26; German HeartGold's at 0x020F6B94) and checked against the current map's matrix every
+// frame. Platinum is the same with its own offsets (PLATINUM_PROPS; MapPropManager_Load sets modelID 0, MapProp.hidden
+// skips one in MapPropManager_Render). (The ground's materials whose textures this area lacks are pk_nds_wide.cpp's
+// unboundTexture.)
+namespace {
+constexpr int MAX_HIDDEN = 4 * 32;
+struct ForeignProps {
+    const PkNdsFieldGame* game = nullptr;
+    uint32_t headers = 0;         // sMapHeaders, 0 = not found
+    bool searched = false;
+    uint32_t hidden[MAX_HIDDEN];  // the culled words set this frame
+    int numHidden = 0;
+};
+ForeignProps foreign;
+
+// One game's structures for it (see above; Platinum's from pret/pokeplatinum: field_system.h, land_data.c, map_prop.h,
+// map_header.h).
+struct PropLayout {
+    int offLoadManager, offMatrix;   // FieldSystem's MapLoadManager (Platinum: LandDataManager) and MapMatrix
+    int offLoadedMaps;               // ... its 4 LoadedMap pointers
+    int propStride;                  // MapProp: model id at 0, loaded / active at 4, hidden / culled at 8
+    int headerArea, headerMatrix;    // MapHeader: the area data's byte, the matrix id's (a u8 / the low byte of a u16)
+};
+// HeartGold / SoulSilver
+constexpr PropLayout HGSS_PROPS = {0x2C, 0x30, 0x90, 0x38, 1, 4};
+// Platinum: FieldSystem.landDataMan 0x28, .mapMatrix 0x2C; LandDataManager.loadedMaps 0x88 (after loadedMapBufs, two
+// MapLazyLoaderManagers of 0x2C, the pending loads' 0x1C and the 4 cancel flags); MapProp 0x8C (an NNSG3dRenderObj, the
+// model, position / rotation / scale after the 4 words); MapHeader.areaDataArchiveID at 0, mapMatrixID at 2.
+constexpr PropLayout PLATINUM_PROPS = {0x28, 0x2C, 0x88, 0x8C, 0, 2};
+
+uint32_t findMapHeaders(uint32_t (*read32)(uint32_t), bool platinum)
+{
+    auto byte = [&](uint32_t a) { return (read32(a & ~3u) >> ((a & 3) * 8)) & 0xFF; };
+    auto half = [&](uint32_t a) { return (read32(a & ~3u) >> ((a & 2) * 8)) & 0xFFFF; };
+    for (uint32_t a = 0x02000000u; a < 0x02180000u; a += 4) {
+        uint32_t w0 = read32(a);
+        if (platinum) {
+            // EVERYWHERE, NOTHING (area 0), UNDERGROUND (2), JUBILIFE_CITY (6, the main matrix), its MART (22)
+            if ((w0 & 0xFFFF00FF) != 0 || byte(a + 24) != 0 || byte(a + 48) != 2 || byte(a + 72) != 6 ||
+                half(a + 74) != 0 || byte(a + 96) != 22 || half(a + 98) == 0)
+                continue;
+            return a;
+        }
+        // entry 0: area 0, move model bank 15 (the u16 after it, low 4 bits)
+        if (((w0 >> 8) & 0xFF) != 0 || ((w0 >> 16) & 0xF) != 15) continue;
+        if (byte(a + 25) != 0 || (half(a + 26) & 0xF) != 15 || half(a + 28) != half(a + 4)) continue;
+        if (byte(a + 49) != 26) continue;
+        return a;
+    }
+    return 0;
+}
+} // namespace
+
+void pk_nds_field_foreign_props(const PkNdsFieldGame* g, uint32_t (*read32)(uint32_t), void (*write32)(uint32_t, uint32_t),
+                                int hide)
+{
+    if (!hide) {
+        // Put back only what is still that prop (model 0, in use, hidden by us): a frame that freed the chunk and gave its
+        // block to something else must not get a word zeroed.
+        for (int i = 0; i < foreign.numHidden; i++) {
+            uint32_t p = foreign.hidden[i];
+            if (read32(p) == 0 && read32(p + 4) && read32(p + 8) == 1) write32(p + 8, 0);
+        }
+        foreign.numHidden = 0;
+        return;
+    }
+    if (!g || !write32 || g->gen != 0) return;  // Gen 4's field: HeartGold / SoulSilver, Platinum
+    const bool platinum = !g->rateBytes;
+    const PropLayout& L = platinum ? PLATINUM_PROPS : HGSS_PROPS;
+    if (foreign.game != g) {
+        foreign = ForeignProps();
+        foreign.game = g;
+    }
+    uint32_t fs = read32(g->fieldSystemPtr);
+    if (!inMainRam(fs)) return;
+    uint32_t loc = read32(fs + g->offLocation), mlm = read32(fs + L.offLoadManager), mm = read32(fs + L.offMatrix);
+    if (!inMainRam(loc) || !inMainRam(mlm) || !inMainRam(mm)) return;
+    if (!foreign.searched) {
+        foreign.searched = true;
+        foreign.headers = findMapHeaders(read32, platinum);
+    }
+    if (!foreign.headers) return;
+    auto byte = [&](uint32_t a) { return (read32(a & ~3u) >> ((a & 3) * 8)) & 0xFF; };
+    uint32_t mapId = read32(loc);
+    if (mapId > 2000) return;
+    uint32_t here = foreign.headers + mapId * 24;
+    if (byte(here + L.headerMatrix) != ((read32(mm) >> 16) & 0xFF)) return;  // not this map's matrix
+    uint32_t area = byte(here + L.headerArea);
+    uint32_t cells = (read32(mm) & 0xFF) * ((read32(mm) >> 8) & 0xFF);
+    for (int i = 0; i < 4; i++) {
+        uint32_t lm = read32(mlm + L.offLoadedMaps + i * 4);
+        if (!inMainRam(lm)) continue;
+        uint32_t cell = read32(lm + 0x860), pm = read32(lm + 0x868);
+        if (cell >= cells || !inMainRam(pm)) continue;
+        uint32_t h = mm + 6 + cell * 2;
+        uint32_t header = (read32(h & ~3u) >> ((h & 2) * 8)) & 0xFFFF;
+        if (header == 0 || header > 2000) continue;  // no map there (MAP_EVERYWHERE)
+        if (byte(foreign.headers + header * 24 + L.headerArea) == area) continue;
+        for (int j = 0; j < 32 && foreign.numHidden < MAX_HIDDEN; j++) {
+            uint32_t p = pm + j * L.propStride;
+            if (read32(p) == 0 && read32(p + 4) && read32(p + 8) == 0) {
+                write32(p + 8, 1);
+                foreign.hidden[foreign.numHidden++] = p;
+            }
+        }
+    }
 }

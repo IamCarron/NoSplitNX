@@ -3,6 +3,12 @@
 
 ## Unreleased
 
+### Upstream PokeDaisy Port (`v1.7.1-beta.5` Fixes & Enhancements)
+- **Boundless Black 2 full build table (`common/rom_identity.h`)**: added ARM9 fingerprints for `v1.0.8`, `v1.0.9 Overworld Encounters`, `v1.0.9 Definitive Edition` (`crcFrom = 0x4000`) and `v1.0.10` alongside `v1.0`, `v1.0.9` and `v1.1.0`.
+- **Switch atomic `rename()` wrapper (`frontend/switch_rename.c`, `-Wl,--wrap=rename`)**: transparently rotates existing target files through `<to>.old` on libnx `fsdev` so PokeDaisy settings, ROM art cache, flight areas, patches and config updates never get stuck on their first save.
+- **DS Platinum revisions & field core (`pokedaisy/ds/`)**: updated `pk_nds_field.{h,cpp}` and `pk_nds_ports_gen.h`, and registered `CPUE` rev `0` and rev `10` SHA-1 digests in `companion.cpp` so all English Platinum dumps get live Companion and field detection.
+- **GBA/GBC `WIDE` fixes, Free Flight water & Auto-Run (`gba/frontend/`)**: synced `pk_wide`, `pk_wide_gb`, `pk_flight`, `pk_call`, and `pd_flight_gen.h` (FireRed rev 0/1 & Emerald water-tile Free Flight, smoother `pk_call` decay, battle/window hiding), added `ownAutoRun` detection + dive/water/dialog suppression in `GbaCompanion`, and added indirect-`bl` (`viaCall`) Epsilon Emerald music detection in `ff_music_gba.h`.
+
 
 ## v1.3.0 — Poké-Modern Switch Overhaul, 60 FPS Launcher, Companion & Boundless Black 2
 

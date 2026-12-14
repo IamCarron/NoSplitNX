@@ -23,7 +23,7 @@ int main(int argc, char** argv)
         assert(game.saveName == rom.stem().string() + ".sav");
         assert(game.saveName != "black2.sav");
         file = fopen(rom.c_str(), "r+b"); assert(file);
-        assert(!fseek(file, build.arm9Offset, SEEK_SET)); assert(fputc(1, file) == 1); fclose(file);
+        assert(!fseek(file, build.arm9Offset + build.crcFrom, SEEK_SET)); assert(fputc(1, file) == 1); fclose(file);
         assert(Launcher::ReadGame(rom.string(), dir.string(), game));
         assert(!game.known && !game.identity.build && game.identity.boundlessCandidate);
     }

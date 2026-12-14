@@ -61,6 +61,14 @@ typedef struct PkNdsFieldGame {
     uint32_t battleManagerPtr;
     int offBattleUi;
     int offUiHandler;
+    // Which panel waits: the manager's UI object at offBattlePanels runs the panel's handler at offPanelFn, which is
+    // commandsFn at the commands and movesFn at the moves. Not its id: on the way back to the commands the id still says
+    // the moves (or the party) for a few frames while the commands' handler already runs. Gen4Reader.kt's
+    // readManagedBattleInput reads the same.
+    int offBattlePanels;
+    int offPanelFn;
+    uint32_t commandsFn;
+    uint32_t movesFn;
 } PkNdsFieldGame;
 
 // pk_wide.h's PK_FIELD_* bits, which the engine already reads, plus two the DS sets:
@@ -107,6 +115,29 @@ int pk_nds_bg3_tiles(melonDS::NDS* nds, int bg = 3);
 extern "C" {
 #endif
 
+/** A game kit's DS cart (docs/plans/game-kits.md): a language port row (gamedata/nds/ports.toml's) given at run time, for
+ * the cart with this header's [code] and [revision], looked up after every built-in cart. [base] its tables' cart
+ * (PK_NDS_KIT_*; 0 = no kit's cart: clears it), [words] its words in pk_nds_ports_gen.h's struct order (PkNdsPort4 /
+ * PkNdsPort4P / PkNdsPort5), [count] that struct's PK_NDS_PORT*_WORDS. 0 = refused (a count or a word that can't be one);
+ * nothing is kept then. Set before the game starts. */
+#define PK_NDS_KIT_HEARTGOLD 1
+#define PK_NDS_KIT_PLATINUM 2
+#define PK_NDS_KIT_BLACK 3
+#define PK_NDS_KIT_BLACK2 4
+/** The port number a kit's cart gets in its base's callSet range (100 / 300 / 200 + it). */
+#define PK_NDS_KIT_PORT 90
+int pk_nds_field_set_kit(int base, const char code[4], int revision, const uint32_t* words, int count);
+/** A game kit's Boundless Black 2 build (its [boundless] table, docs/game-kits/README.md): one more ARM9 size the header
+ *  check below takes; 0 clears it. Before the game starts. */
+void pk_nds_field_set_kit_arm9(uint32_t size);
+struct PkNdsPort4;
+struct PkNdsPort4P;
+struct PkNdsPort5;
+/** The kit's row of that base (pk_nds_call.cpp's functions for it), or NULL. */
+const struct PkNdsPort4* pk_nds_field_kit4(void);
+const struct PkNdsPort4P* pk_nds_field_kit4p(void);
+const struct PkNdsPort5* pk_nds_field_kit5(void);
+
 /** The table entry for this cart (its header's game code and revision), or NULL. */
 const PkNdsFieldGame* pk_nds_field_game(const char code[4], int revision);
 
@@ -116,17 +147,28 @@ const PkNdsFieldGame* pk_nds_field_game_rom(const uint8_t* rom, uint32_t romLen)
 
 /** The cart is Origin HeartGold's build these tables were taken from (an IPKJ header with its code where it was mapped). */
 int pk_nds_origin_heartgold(const uint8_t* rom, uint32_t romLen);
+/* Boundless Black 2 (game code IMWE; Black 2's table): by its header's title, ARM9 offset and size (one of its builds'). */
+int pk_nds_boundless_black2(const uint8_t* rom, uint32_t romLen);
 
 /** The battle controller's step (BattleContext.command: CONTROLLER_COMMAND_*) while a battle runs, else -1. */
 int pk_nds_battle_command(const PkNdsFieldGame* game, uint32_t (*read32)(uint32_t addr));
 
 /**
- * EXP SHARE on the DS (Gen 4's US carts), after every frame: [mode] 0 off / 1 SPLIT / 2 FULL EXP, [mask] the party slots
- * that aren't eggs, [patched] FULL's patch is in (as this returned last time). Writes the battle's masks and puts FULL's
- * patch in or back ([write16] must also drop any compiled copy of the code). Returns whether the patch is in.
+ * EXP SHARE on the DS (Gen 4 / Gen 5 US carts), after every frame: [mode] 0 off / 1 SPLIT / 2 FULL EXP, [mask] the
+ * party slots that aren't eggs, [patched] legacy flag (FULL's recognized patch signature is restored whenever [mode] != 2,
+ * including on a fresh core after loading a state saved with FULL EXP). Writes the battle's masks and puts FULL's patch
+ * in or back ([write16] must also drop any compiled copy of the code). Returns whether the patch is in.
  */
 bool pk_nds_exp_share_tick(const PkNdsFieldGame* game, int mode, uint32_t mask, bool patched, uint32_t (*read32)(uint32_t),
                            void (*write32)(uint32_t, uint32_t), void (*write16)(uint32_t, uint16_t));
+
+/**
+ * LEVEL CAP on the DS (Platinum, HeartGold / SoulSilver, Black / White / Black 2 / White 2 US), after every frame: [cap]
+ * 1..99 (0 = none) put into the battle's EXP checks while its code is loaded, [written] the cap in now (as this returned last
+ * time). Returns the cap in now (0 = the game's own 100 everywhere).
+ */
+int pk_nds_level_cap_tick(const PkNdsFieldGame* game, int cap, int written, uint32_t (*read32)(uint32_t),
+                          void (*write16)(uint32_t, uint16_t));
 
 /** The running battle's BattleContext (Gen 4's battle engine: Platinum, HeartGold / SoulSilver), or 0: no battle, or not that engine. */
 uint32_t pk_nds_battle_context(const PkNdsFieldGame* game, uint32_t (*read32)(uint32_t addr));
@@ -175,6 +217,11 @@ int pk_nds_bgm_settle(const PkNdsFieldGame* game, uint32_t (*read32)(uint32_t ad
  * process no longer remembers, from a resume state taken while it was off. Emu thread. */
 void pk_nds_field_set_rates(const int32_t* triples, int n);
 
+/** OTHER VERSION (HeartGold / SoulSilver): [map header id, offset, this game's species, the other's] quads (n of them,
+ * Gen4World.otherVersionSlots; 0 = off). While on, every ~2 s on the free field each such slot of the loaded wild table
+ * gets one version's species or the other's at random, so wild Pokémon can be either game's. Emu thread. */
+void pk_nds_field_set_other_version(const int32_t* quads, int n);
+
 /** Forget the previous RAM image's held rates after reset or state load. Emu thread. */
 void pk_nds_field_reset_wild(void);
 
@@ -188,6 +235,13 @@ int pk_nds_field_state(const PkNdsFieldGame* game, uint32_t (*read32)(uint32_t a
 /** DS LAYOUT on one screen: the X menu comes back after a menu screen left by touch too (pk_nds_field.cpp). Call on the
  * screen's closing fade. */
 void pk_nds_field_keep_start_menu(const PkNdsFieldGame* g, uint32_t (*read32)(uint32_t), void (*write32)(uint32_t, uint32_t));
+
+/** EXPAND in HeartGold / SoulSilver and Platinum: before a frame ([hide] 1), the props of a loaded map chunk in another
+ * area than the player's that the game made model 0 (their model isn't this area's: a box only EXPAND's margins show)
+ * are marked culled (Platinum: hidden); after it ([hide] 0), they are put back, so a state between frames never keeps
+ * them. */
+void pk_nds_field_foreign_props(const PkNdsFieldGame* g, uint32_t (*read32)(uint32_t), void (*write32)(uint32_t, uint32_t),
+                                int hide);
 
 #ifdef __cplusplus
 }

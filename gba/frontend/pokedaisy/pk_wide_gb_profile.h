@@ -38,6 +38,12 @@ enum {
     GB_TIME_OF_DAY,       // Crystal: wTimeOfDay (0 morning, 1 day, 2 night)
     GB_HOURS,             // Crystal: hHours (HRAM)
     GB_CLEAR,             // Crystal Clear: per-tile attributes and compressed connected maps
+    GB_LY_OVERRIDES,      // Crystal, Gold / Silver: wLYOverrides (bank << 16 | address), the SCX per line the LCD interrupt
+                          // sets (the magnet train's three bands, the wave
+                          // battle transition); 0 = unknown
+    GB_TRANSITION,        // Crystal, Gold / Silver: wJumptableIndex, DoBattleTransition's step (wBattleTransitionCounter
+                          // follows); 0 = the battle transition isn't carried into the strips
+    GB_TRAINER_CLASS,     // ... wOtherTrainerClass: a trainer's transition turns the screen to palette 7 (PAL_BG_TEXT)
     PC_METATILES, PC_ATTRIBUTES, PC_SCRATCH, PC_MAP_ATTR_BANK, PC_LOADED_PALS,
     GB_CONFIG
 };

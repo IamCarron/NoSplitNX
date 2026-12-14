@@ -16,12 +16,17 @@ struct Build
     const char* version;
     uint32_t arm9Crc, arm9Size;
     uint32_t arm9Offset = 0x1D0DA000;
+    uint32_t crcFrom = 0;
 };
 
-// Only builds checked with local cartridges belong in this initial contribution.
+// Known English Boundless Black 2 builds verified against PokeDaisy's BoundlessBlack2 table.
 inline constexpr Build BoundlessBuilds[] = {
     {"1.0", 0xA36811EF, 0x900A4},
+    {"1.0.8", 0x5790C029, 0x900A4},
     {"1.0.9", 0xE9603220, 0x902A4},
+    {"1.0.9 Overworld", 0x15CCAF85, 0x91564},
+    {"1.0.9 Definitive", 0x4D66F901, 0x93D90, 0x1D0DA000, 0x4000},
+    {"1.0.10", 0x11BBA091, 0x910A4},
     {"1.1.0", 0x33D61749, 0x920A4, 0x1D176000}
 };
 
@@ -71,10 +76,22 @@ template<class Read> Identity Identify(size_t length, Read read)
 
     std::vector<uint8_t> arm9(size);
     if (!read(offset, arm9.data(), arm9.size())) return id;
-    const uint32_t crc = Crc32(arm9.data(), arm9.size());
+    uint32_t fullCrc = 0;
+    bool haveFullCrc = false;
     for (const auto& build : BoundlessBuilds)
     {
-        if (build.arm9Offset != offset || build.arm9Size != size || build.arm9Crc != crc) continue;
+        if (build.arm9Offset != offset || build.arm9Size != size || build.crcFrom >= size) continue;
+        uint32_t crc;
+        if (build.crcFrom == 0)
+        {
+            if (!haveFullCrc) { fullCrc = Crc32(arm9.data(), arm9.size()); haveFullCrc = true; }
+            crc = fullCrc;
+        }
+        else
+        {
+            crc = Crc32(arm9.data() + build.crcFrom, arm9.size() - build.crcFrom);
+        }
+        if (build.arm9Crc != crc) continue;
         id.build = &build;
         id.familyCode = "IREO";
         id.saveBytes = 1u << 20;

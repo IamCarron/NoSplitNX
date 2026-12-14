@@ -1,5 +1,5 @@
 name: Feature request
-description: An idea or something you'd like the games to do on the Switch.
+description: Suggest an idea or improvement for NoSplitNX on Nintendo Switch.
 labels: [enhancement]
 body:
   - type: textarea
@@ -17,15 +17,17 @@ body:
   - type: dropdown
     id: games
     attributes:
-      label: Which games is it for?
+      label: Which games / systems is it for?
       multiple: true
       options:
-        - Black
-        - White
-        - Black 2
-        - White 2
-        - HeartGold
-        - SoulSilver
+        - Black / White
+        - Black 2 / White 2
+        - Boundless Black 2
+        - HeartGold / SoulSilver
+        - Platinum / Diamond / Pearl
+        - GBA games
+        - GB / GBC games
+        - Launcher / Pause Menu / Switch UI
         - All of them
   - type: checkboxes
     id: checks

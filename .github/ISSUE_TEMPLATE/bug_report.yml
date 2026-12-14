@@ -1,5 +1,5 @@
 name: Bug report
-description: Something doesn't work (starting, the picture, battles, menus, saving, sound, controls...) on any platform.
+description: Report a problem in NoSplitNX on Nintendo Switch (booting, layout, battles, Companion, saves, audio, controls, or performance).
 labels: [bug]
 body:
   - type: markdown
@@ -9,41 +9,34 @@ body:
         **Never attach or link a ROM.** Saves and logs are fine: they hold no game data.
 
   - type: dropdown
-    id: platform
+    id: console
     attributes:
-      label: Platform
+      label: Nintendo Switch model
       options:
-        - Windows PC
-        - Windows handheld (ROG Ally, Legion Go, MSI Claw...)
-        - Linux PC (the .tar.gz download)
-        - Linux AppImage (Gear Lever or similar)
-        - Steam Deck
-        - Mac (Apple silicon, M1 or newer)
-        - Mac (Intel)
-        - Android phone or tablet
-        - Android handheld (Retroid, AYN Odin, Anbernic...)
-        - iPhone
-        - iPad
-        - Nintendo Switch
-        - Other (say which in Device, below)
+        - Nintendo Switch OLED
+        - Nintendo Switch (V1 / V2)
+        - Nintendo Switch Lite
     validations:
       required: true
 
-  - type: input
-    id: device
+  - type: dropdown
+    id: launch
     attributes:
-      label: Device
-      description: Your exact device or model. On a Switch, also how you start it (Homebrew Menu holding R, a HOME Menu forwarder, the album) and any sys-clk settings.
-      placeholder: "Pixel 9, AYN Thor, Retroid Pocket 5, ROG Ally, MacBook Air M2, Switch OLED via a forwarder..."
+      label: How you launch NoSplitNX
+      description: Please check if the issue also happens when launching via Homebrew Menu with title override (holding R on a game).
+      options:
+        - Homebrew Menu (title override / holding R)
+        - HOME Menu NSP Forwarder
+        - Homebrew Menu (Album / applet mode)
     validations:
       required: true
 
   - type: input
     id: release
     attributes:
-      label: Release
-      description: The release you are on, from its page on GitHub or the game list's update line.
-      placeholder: "pc-v1, android-v1, ios-v1, November 3 update..."
+      label: NoSplitNX version
+      description: Version shown in the launcher or pause menu (or release tag on GitHub).
+      placeholder: "v1.3.0, v1.3.0-beta.10..."
     validations:
       required: true
 
@@ -56,14 +49,14 @@ body:
         - White
         - Black 2
         - White 2
+        - Boundless Black 2 (ROM hack)
         - HeartGold
         - SoulSilver
         - Platinum
         - Diamond or Pearl (experimental)
-        - Emerald (GBA)
-        - FireRed or LeafGreen (GBA)
-        - Ultra Violet (GBA)
-        - The game list itself
+        - GBA (Emerald, FireRed, LeafGreen, ROM hack...)
+        - GB / GBC (Red, Blue, Yellow, Gold, Silver, Crystal...)
+        - The launcher / game list itself
     validations:
       required: true
 
@@ -71,18 +64,17 @@ body:
     id: language
     attributes:
       label: Your ROM's language
-      description: "The language and region of the game itself (not the menus). Supported: English (US and Europe) for every game; French, German, Italian, Spanish, Japanese and Korean in beta for the seven main DS games."
+      description: The language and region of the ROM itself (not the menu UI language).
       options:
         - English (US)
         - English (Europe)
+        - Spanish
         - French
         - German
         - Italian
-        - Spanish
         - Japanese
         - Korean
-        - Another language
-        - Not sure
+        - Other / Not sure
     validations:
       required: true
 
@@ -90,10 +82,10 @@ body:
     id: romtype
     attributes:
       label: Is your ROM unchanged?
-      description: Hacks move the game's code and graphics around, so many problems only happen in them. Please check with an unchanged ROM too if you can.
+      description: Hacks move code and graphics around, so many issues only happen in them. Please note the hack name and version below if applicable.
       options:
-        - My own unchanged copy
-        - A ROM hack, patch, translation or randomizer (name it below)
+        - Clean retail dump
+        - ROM hack, translation, or randomizer (name it below)
         - Not sure
     validations:
       required: true
@@ -102,14 +94,14 @@ body:
     id: layout
     attributes:
       label: Screen layout
-      description: Pause menu > DISPLAY > SCREEN LAYOUT.
+      description: Pause menu (+) > DISPLAY > SCREEN LAYOUT.
       options:
-        - MERGED (the one widescreen picture, the default)
+        - MERGED (single widescreen view, default)
         - HYBRID
         - SIDE
-        - VERTICAL
-        - TOP or BOTTOM (one screen)
-        - Not sure
+        - STACKED
+        - TOP ONLY or BOTTOM ONLY
+        - GBA / GB / GBC Widescreen
     validations:
       required: true
 
@@ -118,16 +110,15 @@ body:
     attributes:
       label: Where does it go wrong?
       options:
-        - Starting (a white or black screen, an error, back to the list)
-        - The game list
-        - Walking around (the widescreen world)
+        - Starting (crash, white/black screen, error, back to launcher)
+        - Launcher / game list / updater
+        - Overworld (walking around)
         - Battles
-        - Menus, the bag, text boxes
-        - Minigames (Pokeathlon, Voltorb Flip, contests...)
-        - Saving or loading
-        - Sound
+        - PokeDaisy Companion / Quick Menu (L3) / Field HUD
+        - Saving or loading (saves or save states)
+        - Sound / Fast Forward Music
         - Controls or touch
-        - Speed (slow, stuttering, or too fast)
+        - Performance / FPS
         - Something else
     validations:
       required: true
@@ -136,18 +127,18 @@ body:
     id: what
     attributes:
       label: What happens, and what did you expect?
-      description: A photo or a short video of the screen helps a lot. Drag it into this box.
+      description: A photo or short video of the Switch screen helps a lot. Drag it into this box.
     validations:
       required: true
 
   - type: textarea
     id: steps
     attributes:
-      label: Steps to make it happen
-      description: Where in the game you are and what you do, so it can be tried here (your save makes this exact).
+      label: Steps to reproduce
+      description: Where in the game you are and what you do (also mention if sys-clk overclocking or cheats are active).
       placeholder: |
-        1. Continue my save in Goldenrod City
-        2. Talk to the Poke Mart clerk
+        1. Continue my save
+        2. Open Quick Menu (L3) or enter battle
         3. ...
 
   - type: textarea
@@ -155,13 +146,9 @@ body:
     attributes:
       label: game.log
       description: |
-        Drag `game.log` into this box (or paste what is in it). It is rewritten each time the program starts, so copy it straight after the problem (the one before is kept as `game-previous.log`).
-        - **Windows, Linux (.tar.gz), Steam Deck:** the folder you unpacked the download into, beside the program.
-        - **Linux AppImage:** `~/.local/share/pokemon-ds-wide/`
-        - **Mac:** `~/Library/Application Support/Pokemon DS Widescreen/` (in Finder: Go > Go to Folder).
-        - **Android:** `Android/data/io.github.mamesj.pokemonds/files/` (connect the phone to a computer over USB, or use a file manager that can open Android/data).
-        - **iPhone and iPad:** Files app > On My iPhone (or iPad) > Pokémon Fulldex.
-        - **Switch:** `/switch/pokemon-ds-wide/` on the SD card. To reach it: a card reader; Hekate's Tools > USB Tools > SD Card (or DBI's MTP mode) over USB; or an FTP app such as ftpd.
+        Drag `game.log` into this box (or paste its contents).
+        Path on your microSD card: `sdmc:/switch/nosplitnx/logs/game.log` (the previous run is `game-previous.log`).
+        You can grab it via Hekate USB Tools, DBI MTP, or ftpd.
     validations:
       required: true
 
@@ -170,8 +157,8 @@ body:
     attributes:
       label: Your save (zipped)
       description: |
-        GitHub doesn't take `.sav` files directly: **put the save in a .zip and drag the .zip here.** It lets us load your game exactly where the problem is. Saves are in the `saves` folder in the same place as `game.log` above (on the Switch: in `/switch/pokemon-ds-wide/` beside the ROMs). Each game has its own name: `black2.sav`, `white2.sav`, `black.sav`, `white.sav`, `soulsilver.sav`, `heartgold.sav`, `platinum.sav`, and for the GBA games `emerald.sav` and so on (other languages add their code, e.g. `heartgold-fr.sav`).
-        Optional, but often the fastest way to a fix.
+        Optional, but often the fastest way to reproduce a bug. GitHub doesn't accept `.sav` directly — put your `.sav` inside a `.zip` file and drag it here.
+        Path on your microSD card: `sdmc:/switch/nosplitnx/saves/`.
 
   - type: checkboxes
     id: checks
@@ -180,5 +167,5 @@ body:
       options:
         - label: I searched the existing issues and this hasn't been reported yet.
           required: true
-        - label: I haven't attached or linked a ROM.
+        - label: I haven't attached or linked any ROM files.
           required: true

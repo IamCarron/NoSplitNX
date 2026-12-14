@@ -35,12 +35,12 @@ struct IdentityFixture
                 else { basis[pivot] = value; masks[pivot] = mask; break; }
             }
         }
-        uint32_t delta = b.arm9Crc ^ RomIdentity::Crc32(arm9.data(), arm9.size()), patch = 0;
+        uint32_t delta = b.arm9Crc ^ RomIdentity::Crc32(arm9.data() + b.crcFrom, arm9.size() - b.crcFrom), patch = 0;
         for (int bit = 31; bit >= 0; --bit)
             if (delta & (1u << bit)) { assert(basis[bit]); delta ^= basis[bit]; patch ^= masks[bit]; }
         assert(!delta);
         Put(arm9.data() + arm9.size() - 4, patch);
-        assert(RomIdentity::Crc32(arm9.data(), arm9.size()) == b.arm9Crc);
+        assert(RomIdentity::Crc32(arm9.data() + b.crcFrom, arm9.size() - b.crcFrom) == b.arm9Crc);
     }
     bool Read(size_t at, void* dst, size_t n) const
     {
