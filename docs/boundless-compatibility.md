@@ -1,8 +1,8 @@
 # Boundless Black 2 compatibility contribution
 
 This initial contribution covers cartridge/save compatibility, the intro
-compositor correction and adaptive Switch interpolation. It recognises only
-v1.0 and v1.0.9, with original IMWE or already corrected IREO headers. Title,
+compositor correction and adaptive Switch interpolation. It recognises
+v1.0, v1.0.9 and v1.1.0 (EN/ES), with original IMWE or already corrected IREO headers. Title,
 revision, ROM length, stored ARM9 range and CRC must match. Recognition never
 rewrites the ROM. The launcher retains the original code and gives the hack
 its own save name while selecting Black 2's existing function tables.

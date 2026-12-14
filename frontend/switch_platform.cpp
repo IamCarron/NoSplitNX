@@ -103,6 +103,7 @@ struct MusicAudioSession
     int loadedIdx = -1;
     int failedIdx = -1;
     int settleFrames = 0;
+    int lastVolPct = -1;
     float bands[RomMusic::Player::kBandCount] = {};
     bool bandsActive = false;
 
@@ -219,9 +220,11 @@ struct MusicAudioSession
 
     void Update(const std::vector<Launcher::Game>& games, int selectedIdx, int volPct)
     {
+        if (volPct != lastVolPct)
         {
             std::lock_guard<std::mutex> lock(mtx);
             player.SetVolume(volPct);
+            lastVolPct = volPct;
         }
 
         const int targetIdx = (selectedIdx >= 0 && selectedIdx < (int)games.size() &&
@@ -601,20 +604,23 @@ int PickGame(std::vector<Launcher::Game>& games, int selected, const std::string
     Launcher::Background background;
     UiLang::DetectSystem();
     Launcher::LoadLook(cfgPath, listDir, theme, background);
+    std::vector<uint32_t> presentRow(1280);
     auto presentFrame = [&]() {
         u32 stride;
         if (u32* out = (u32*)framebufferBegin(&fb, &stride))
         {
+            const size_t dstStride = stride / 4;
+            uint32_t* tmp = presentRow.data();
             for (int y = 0; y < 720; y++)
             {
                 const uint32_t* src = &canvas.px[(size_t)y * 1280];
-                u32* dst = out + (size_t)y * (stride / 4);
-                // (ARGB to the framebuffer's RGBA bytes.)
+                // Convert ARGB in L1 cache and burst-copy into Switch WC framebuffer via memcpy.
                 for (int x = 0; x < 1280; x++)
                 {
                     const uint32_t p = src[x];
-                    dst[x] = 0xFF000000u | (p & 0xFF) << 16 | (p & 0xFF00) | (p >> 16 & 0xFF);
+                    tmp[x] = 0xFF000000u | ((p & 0xFFu) << 16) | (p & 0xFF00u) | ((p >> 16) & 0xFFu);
                 }
+                memcpy(out + (size_t)y * dstStride, tmp, 1280 * sizeof(uint32_t));
             }
             framebufferEnd(&fb);
         }

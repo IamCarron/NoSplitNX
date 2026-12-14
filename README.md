@@ -35,7 +35,7 @@ Each game is shown as **one 16:9 picture**. The touch screen's controls sit besi
 
 ### Boundless Black 2
 
-Boundless Black 2 v1.0 and v1.0.9 are recognised from their build signatures.
+Boundless Black 2 v1.0, v1.0.9 and v1.1.0 (EN/ES) are recognised from their build signatures.
 Use your original ROM without changing its header; copies already changed from
 IMWE to IREO work too. Each hack keeps its own save, and Boundless starts with
 the 1 MB flash memory it needs. An unrecognised Boundless build will not start.

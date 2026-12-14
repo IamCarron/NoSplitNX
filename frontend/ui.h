@@ -3,6 +3,7 @@
 // headless screenshots show the same thing.
 #pragma once
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -51,26 +52,67 @@ struct Canvas
         if (x1 > x1d) x1d = x1;
         if (y1 > y1d) y1d = y1;
         for (int yy = y0; yy < y1; yy++)
-            for (int xx = x0; xx < x1; xx++)
-                px[(size_t)yy * w + xx] = argb;
+            std::fill_n(&px[(size_t)yy * w + x0], x1 - x0, argb);
     }
+
+    static inline uint32_t Div255(uint32_t x) { return (x + 1 + (x >> 8)) >> 8; }
 
     static inline void BlendPixel(uint32_t& dst, uint32_t src)
     {
         const uint32_t sa = src >> 24;
         if (sa == 0) return;
-        if (sa == 255 || (dst >> 24) == 0)
+        const uint32_t da = dst >> 24;
+        if (sa == 255 || da == 0)
         {
             dst = src;
             return;
         }
         const uint32_t ia = 255 - sa;
-        const uint32_t r = (((src >> 16) & 0xFF) * sa + ((dst >> 16) & 0xFF) * ia) / 255;
-        const uint32_t g = (((src >> 8) & 0xFF) * sa + ((dst >> 8) & 0xFF) * ia) / 255;
-        const uint32_t b = ((src & 0xFF) * sa + (dst & 0xFF) * ia) / 255;
-        const uint32_t da = dst >> 24;
-        const uint32_t outA = da == 255 ? 255 : std::min<uint32_t>(255, sa + (da * ia) / 255);
+        const uint32_t r = Div255(((src >> 16) & 0xFF) * sa + ((dst >> 16) & 0xFF) * ia);
+        const uint32_t g = Div255(((src >> 8) & 0xFF) * sa + ((dst >> 8) & 0xFF) * ia);
+        const uint32_t b = Div255((src & 0xFF) * sa + (dst & 0xFF) * ia);
+        const uint32_t outA = da == 255 ? 255 : std::min<uint32_t>(255, sa + Div255(da * ia));
         dst = (outA << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    // Blend a constant colour across [x0, x1) with loop-invariant src channels and no / 255.
+    static inline void BlendSpan(uint32_t* row, int x0, int x1, uint32_t argb)
+    {
+        const uint32_t sa = argb >> 24;
+        if (sa == 0 || x1 <= x0) return;
+        if (sa == 255)
+        {
+            std::fill_n(row + x0, x1 - x0, argb);
+            return;
+        }
+        const uint32_t ia = 255 - sa;
+        const uint32_t sr = ((argb >> 16) & 0xFF) * sa;
+        const uint32_t sg = ((argb >> 8) & 0xFF) * sa;
+        const uint32_t sb = (argb & 0xFF) * sa;
+        for (int xx = x0; xx < x1; xx++)
+        {
+            const uint32_t dst = row[xx];
+            const uint32_t da = dst >> 24;
+            if (da == 255)
+            {
+                const uint32_t r = Div255(sr + ((dst >> 16) & 0xFF) * ia);
+                const uint32_t g = Div255(sg + ((dst >> 8) & 0xFF) * ia);
+                const uint32_t b = Div255(sb + (dst & 0xFF) * ia);
+                row[xx] = 0xFF000000u | (r << 16) | (g << 8) | b;
+            }
+            else if (da == 0)
+            {
+                row[xx] = argb;
+            }
+            else
+            {
+                const uint32_t r = Div255(sr + ((dst >> 16) & 0xFF) * ia);
+                const uint32_t g = Div255(sg + ((dst >> 8) & 0xFF) * ia);
+                const uint32_t b = Div255(sb + (dst & 0xFF) * ia);
+                const uint32_t outA = std::min<uint32_t>(255, sa + Div255(da * ia));
+                row[xx] = (outA << 24) | (r << 16) | (g << 8) | b;
+            }
+        }
     }
 
     void FillBlend(int x, int y, int rw, int rh, uint32_t argb)
@@ -85,10 +127,7 @@ struct Canvas
         if (x1 > x1d) x1d = x1;
         if (y1 > y1d) y1d = y1;
         for (int yy = y0; yy < y1; yy++)
-        {
-            uint32_t* row = &px[(size_t)yy * w];
-            for (int xx = x0; xx < x1; xx++) BlendPixel(row[xx], argb);
-        }
+            BlendSpan(&px[(size_t)yy * w], x0, x1, argb);
     }
 
     static inline void RoundedSpan(int rw, int rh, int radius, int dy, int& dx0, int& dx1)
@@ -100,10 +139,11 @@ struct Canvas
         int cy = -1;
         if (dy < r) cy = r - 1 - dy;
         else if (dy >= rh - r) cy = dy - (rh - r);
-        if (cy >= 0)
+        if (cy > 0)
         {
-            int inset = r;
-            while (inset > 0 && (r - inset) * (r - inset) + cy * cy <= r * r) inset--;
+            const int lim = r * r - cy * cy;
+            const int k = lim >= 0 ? (int)std::sqrt((double)lim) : -1;
+            const int inset = std::max(0, r - 1 - k);
             dx0 = inset;
             dx1 = rw - inset;
         }
@@ -120,17 +160,12 @@ struct Canvas
         if (y0 < y0d) y0d = y0;
         if (x1 > x1d) x1d = x1;
         if (y1 > y1d) y1d = y1;
-        const bool opaque = (argb >> 24) == 255;
         for (int yy = y0; yy < y1; yy++)
         {
             int dx0 = 0, dx1 = rw;
             RoundedSpan(rw, rh, radius, yy - y, dx0, dx1);
             const int sx0 = std::max(0, x + dx0), sx1 = std::min(w, x + dx1);
-            uint32_t* row = &px[(size_t)yy * w];
-            if (opaque)
-                for (int xx = sx0; xx < sx1; xx++) row[xx] = argb;
-            else
-                for (int xx = sx0; xx < sx1; xx++) BlendPixel(row[xx], argb);
+            BlendSpan(&px[(size_t)yy * w], sx0, sx1, argb);
         }
     }
 
@@ -157,11 +192,7 @@ struct Canvas
             int dx0 = 0, dx1 = rw;
             if (radius > 0) RoundedSpan(rw, rh, radius, dy, dx0, dx1);
             const int sx0 = std::max(0, x + dx0), sx1 = std::min(w, x + dx1);
-            uint32_t* row = &px[(size_t)yy * w];
-            if (a == 255)
-                for (int xx = sx0; xx < sx1; xx++) row[xx] = col;
-            else if (a > 0)
-                for (int xx = sx0; xx < sx1; xx++) BlendPixel(row[xx], col);
+            BlendSpan(&px[(size_t)yy * w], sx0, sx1, col);
         }
     }
 
@@ -254,7 +285,6 @@ struct Canvas
         if (y0 < y0d) y0d = y0;
         if (x1 > x1d) x1d = x1;
         if (y1 > y1d) y1d = y1;
-        const bool opaque = (argb >> 24) == 255;
         const int irw = rw - 2 * t, irh = rh - 2 * t, ir = std::max(0, radius - t);
         for (int yy = y0; yy < y1; yy++)
         {
@@ -265,8 +295,7 @@ struct Canvas
             if (dy < t || dy >= rh - t || irw <= 0 || irh <= 0)
             {
                 const int sx0 = std::max(0, x + ox0), sx1 = std::min(w, x + ox1);
-                if (opaque) for (int xx = sx0; xx < sx1; xx++) row[xx] = argb;
-                else for (int xx = sx0; xx < sx1; xx++) BlendPixel(row[xx], argb);
+                BlendSpan(row, sx0, sx1, argb);
             }
             else
             {
@@ -276,16 +305,8 @@ struct Canvas
                 ix1 += t;
                 const int lx0 = std::max(0, x + ox0), lx1 = std::min(w, x + ix0);
                 const int rx0 = std::max(0, x + ix1), rx1 = std::min(w, x + ox1);
-                if (opaque)
-                {
-                    for (int xx = lx0; xx < lx1; xx++) row[xx] = argb;
-                    for (int xx = rx0; xx < rx1; xx++) row[xx] = argb;
-                }
-                else
-                {
-                    for (int xx = lx0; xx < lx1; xx++) BlendPixel(row[xx], argb);
-                    for (int xx = rx0; xx < rx1; xx++) BlendPixel(row[xx], argb);
-                }
+                BlendSpan(row, lx0, lx1, argb);
+                BlendSpan(row, rx0, rx1, argb);
             }
         }
     }

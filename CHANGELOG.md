@@ -4,6 +4,12 @@
 ## Unreleased
 
 
+## v1.3.0-beta.10 — Boundless Black 2 v1.1.0 & 60 FPS Switch Launcher
+
+- **Boundless Black 2 v1.1.0 (EN & ES) support**: registered the v1.1.0 ARM9 signature (`CRC32 0x33D61749`, offset `0x1D176000`) in `common/rom_identity.h` so both English and Spanish v1.1.0 builds launch cleanly with isolated 1 MB flash saves.
+- **60 FPS Switch Launcher & Settings optimization**: eliminated per-pixel `/ 255` integer divisions and inner scanline loops in `Canvas`, cached the static launcher backdrop, chrome, hero showcase card and carousel card sprites across frames, and staged framebuffer ARGB→RGBA conversion through L1 cache for burst copies.
+
+
 ## v1.3.0-beta.9 — Switch Linker Fix, Dark Companion Palette & Credits Update
 
 - **Switch GBA Slot 2 linker fix (`Host::GbaSaveDirty`)**: implemented `Host::GbaSaveDirty` in `frontend/main.cpp` so Nintendo Switch (`ssrecomp.elf`) links cleanly and flushes GBA Slot 2 saves when modified by DS games.

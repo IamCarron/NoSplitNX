@@ -21,7 +21,8 @@ struct Build
 // Only builds checked with local cartridges belong in this initial contribution.
 inline constexpr Build BoundlessBuilds[] = {
     {"1.0", 0xA36811EF, 0x900A4},
-    {"1.0.9", 0xE9603220, 0x902A4}
+    {"1.0.9", 0xE9603220, 0x902A4},
+    {"1.1.0", 0x33D61749, 0x920A4, 0x1D176000}
 };
 
 struct Identity

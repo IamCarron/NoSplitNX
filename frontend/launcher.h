@@ -643,6 +643,7 @@ struct Background
     int w = 0, h = 0;
     std::vector<uint32_t> fit;
     int fw = 0, fh = 0;
+    uint64_t gen = 1;
     // The picture covering a w x h canvas (cut at the sides or top and bottom), or nullptr.
     const uint32_t* Fitted(int cw, int ch)
     {
@@ -889,7 +890,9 @@ inline void LoadLook(const std::string& cfg, const std::string& folder, Theme& t
     UiLang::Set(language.empty() ? ConfigValue(cfg, "language") : language);
     t = ThemeNamed(ConfigValue(cfg, "list_colour"));
     Menu::Accent = t.frame;
+    static uint64_t sBgGen = 1;
     b = Background();
+    b.gen = ++sBgGen;
     t.background = nullptr;
     if (ConfigValue(cfg, "list_background") != "picture") return;
     std::vector<unsigned char> data;
@@ -978,6 +981,74 @@ inline void DrawDsMesh(Canvas& c, int s, uint32_t accent = 0xFFE53945)
 
     // Large, whisper-quiet geometric ring watermark anchored in the lower-right corner
     c.DrawGeometricWatermark(c.w - 36 * s, c.h - 24 * s, 92 * s, 0x0C000000u | accentRgb);
+}
+
+inline uint64_t MixHash64(uint64_t h, uint64_t v)
+{
+    h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    return h;
+}
+
+inline uint64_t HashString64(const std::string& str)
+{
+    uint64_t h = 14695981039346656037ULL;
+    for (unsigned char ch : str) { h ^= ch; h *= 1099511628211ULL; }
+    return h;
+}
+
+inline uint64_t GameVisualHash(const Game& g)
+{
+    uint64_t h = HashString64(g.rom);
+    h = MixHash64(h, HashString64(g.name));
+    h = MixHash64(h, HashString64(g.code));
+    h = MixHash64(h, (uint64_t)g.platform | ((uint64_t)g.hasSave << 8) |
+                     ((uint64_t)g.hasIcon << 9) | ((uint64_t)g.comingSoon << 10));
+    if (g.hasIcon)
+    {
+        h = MixHash64(h, ((uint64_t)g.icon[0] << 32) | g.icon[1023]);
+        h = MixHash64(h, g.icon[528]);
+    }
+    if (!g.art.empty())
+    {
+        h = MixHash64(h, g.art.size());
+        h = MixHash64(h, ((uint64_t)g.art.front() << 32) | g.art[g.art.size() / 2]);
+        h = MixHash64(h, g.art.back());
+    }
+    return h;
+}
+
+inline void FillBackdropCached(Canvas& c, int s, uint32_t bgTop, uint32_t bgBot, uint32_t spotAccent, Background* background)
+{
+    struct BackdropCache
+    {
+        int w = 0, h = 0, s = 0;
+        uint32_t bgTop = 0, bgBot = 0, spotAccent = 0;
+        Background* bgPtr = nullptr;
+        uint64_t bgGen = 0;
+        size_t bgSize = 0;
+        std::vector<uint32_t> px;
+    };
+    static BackdropCache cache;
+    const uint64_t gen = background ? background->gen : 0;
+    const size_t bgSz = background ? background->px.size() : 0;
+    if (cache.w != c.w || cache.h != c.h || cache.s != s || cache.bgTop != bgTop || cache.bgBot != bgBot ||
+        cache.spotAccent != spotAccent || cache.bgPtr != background || cache.bgGen != gen || cache.bgSize != bgSz ||
+        cache.px.size() != (size_t)c.w * c.h)
+    {
+        Canvas tmp;
+        tmp.Resize(c.w, c.h);
+        tmp.FillGradV(0, 0, c.w, c.h, bgTop, bgBot, 0);
+        DrawDsMesh(tmp, s, spotAccent);
+        if (background)
+            if (const uint32_t* bgPx = background->Fitted(c.w, c.h))
+                std::copy(bgPx, bgPx + (size_t)c.w * c.h, tmp.px.begin());
+        cache.w = c.w; cache.h = c.h; cache.s = s;
+        cache.bgTop = bgTop; cache.bgBot = bgBot; cache.spotAccent = spotAccent;
+        cache.bgPtr = background; cache.bgGen = gen; cache.bgSize = bgSz;
+        cache.px.swap(tmp.px);
+    }
+    std::copy_n(cache.px.data(), (size_t)c.w * c.h, c.px.data());
+    c.x0d = 0; c.y0d = 0; c.x1d = c.w; c.y1d = c.h;
 }
 
 // Draw Nintendo 3DS / Wii U animated corner selection brackets around a focused tile
@@ -1158,119 +1229,12 @@ inline void DrawRoundedCoverArt(Canvas& c, int artX, int artY, int artW, int art
     }
 }
 
-inline void DrawDsiTopBanner(Canvas& c, int x, int y, int w, int h, const Game& g, int s, uint32_t accent, int gameIdx = 0, int totalGames = 0, const float* musicBands = nullptr)
+inline void DrawDsiTopBannerEqualizer(Canvas& c, int x, int y, int w, int h, int s, uint32_t platAccent, float t, const float* musicBands = nullptr)
 {
-    const bool isGba = (g.platform == GBA);
-    const bool isGb = (g.platform == GB);
-    const uint32_t gameTint = GameAccentTint(g.name, g.platform);
-    const uint32_t baseTheme = accent ? accent : (isGba ? 0xFF8C7DB5u : isGb ? 0xFF56A87Cu : 0xFFE53945u);
-    const uint32_t platAccent = MixArgb(baseTheme, gameTint ? gameTint : baseTheme, 20, 100);
-    const float t = AnimTime();
-
-    // Clean frosted graphite Hero Card with subtle game-accent aura
-    const int rad = std::max(4, 5 * s);
-    const uint32_t glassTop = (MixArgb(0xFF1A1A21u, platAccent, 10, 100) & 0x00FFFFFFu) | 0xEE000000u;
-    const uint32_t glassBot = (MixArgb(0xFF101015u, platAccent, 5, 100) & 0x00FFFFFFu) | 0xF2000000u;
-    const uint32_t glassBd = MixArgb(0xFF30303Bu, platAccent, 24, 100);
-    c.ShadowRound(x, y, w, h, rad, 2 * s, 90);
-    c.GlowRound(x, y, w, h, rad, 2 * s, (platAccent & 0x00FFFFFFu) | 0x16000000u);
-    c.FillGlass(x, y, w, h, rad, glassTop, glassBot, glassBd, 1);
-    c.Fill(x + rad, y + 1, std::max(0, w - 2 * rad), 1, (platAccent & 0x00FFFFFFu) | 0x55000000u);
-
-    // Subtle clipped concentric ring watermark behind the right side of the Hero Card
-    c.DrawGeometricWatermark(x + w - 62 * s, y + h / 2 + 6 * s, 54 * s,
-                            (platAccent & 0x00FFFFFFu) | 0x14000000u,
-                            x + 2, y + 2, x + w - 2, y + h - 2);
-
-    // Left: Cover art medallion when available, otherwise physical cartridge fallback
-    const int artSz = h - 8 * s;
-    const int artW = !g.art.empty() ? artSz : (artSz - 2 * s);
-    const int artX = x + 6 * s;
-    const int artY = y + 4 * s + (g.art.empty() ? (int)(1.5f * sinf(t * 3.0f)) : 0);
-    c.GlowRound(artX - s, artY - s, artW + 2 * s, artSz + 2 * s, 4 * s, 2 * s, (platAccent & 0x00FFFFFFu) | 0x1E000000u);
-    if (!g.art.empty())
-    {
-        const int mRad = std::max(3, 4 * s);
-        c.ShadowRound(artX, artY, artW, artSz, mRad, s, 80);
-        DrawRoundedCoverArt(c, artX, artY, artW, artSz, mRad, g.art);
-        c.OutlineRound(artX, artY, artW, artSz, mRad, 1, (platAccent & 0x00FFFFFFu) | 0x66000000u);
-    }
-    else
-    {
-        DrawPhysicalCartridge(c, artX, artY, artW, artSz, g.platform, g.hasIcon ? g.icon : nullptr, g.code, g.name, s, 2);
-    }
-
-    // Center: Eyebrow ("NINTENDO DS · NTR-IPKE"), Bold Game Title, and 2 Borderless Frosted Pills
-    const int contentX = artX + artW + 8 * s;
     const int rightPanelW = 78 * s;
     const int rpx = x + w - rightPanelW - 4 * s;
-    const int maxTextW = std::max(40, rpx - contentX - 10 * s);
-
-    std::string serial = (isGb ? "CGB-" : isGba ? "AGB-" : "NTR-")
-                       + (isGba && g.code.rfind("GBA-", 0) == 0 ? g.code.substr(4) : g.code);
-    for (char& ch : serial) ch = (char)toupper((unsigned char)ch);
-    const std::string subName = isGba ? "GBA" : isGb ? "GB / GBC" : "DS";
-    const std::string subHeader = g.code.empty() ? subName : (subName + "  ·  " + serial);
-    const int subFontH = std::max(13, 4 * s + 2);
-
-    std::string title = TitleCase(g.name);
-    int titleH = std::max(26, 12 * s);
-    while (titleH > 18 && ModernTextWidth(title, titleH) > maxTextW) --titleH;
-
-    const int pillH = 11 * s;
-    const int metaFontH = std::max(14, 5 * s);
-    const int totalTextH = subFontH + 2 * s + titleH + 4 * s + pillH;
-    const int startY = y + (h - totalTextH) / 2;
-
-    ModernText(c, contentX, startY, subHeader, subFontH, MixArgb(0xFFE4E4ECu, platAccent, 48, 100), true);
-
-    const int titleY = startY + subFontH + 2 * s;
-    ModernText(c, contentX, titleY, title, titleH, 0xFFFFFFFF, true);
-
-    int curX = contentX;
-    const int pillY = titleY + titleH + 4 * s;
-    auto drawFrostedPill = [&](const std::string& label, uint32_t bgCol, uint32_t textCol, bool greenDot = false) {
-        const int tw = ModernTextWidth(label, metaFontH);
-        const int dotExtra = greenDot ? (6 * s) : 0;
-        const int pw = tw + dotExtra + 8 * s;
-        if (curX + pw > rpx - 6 * s) return;
-        c.FillRound(curX, pillY, pw, pillH, 3 * s, bgCol);
-        int textX = curX + 4 * s;
-        if (greenDot)
-        {
-            const int dsz = std::max(4, 2 * s);
-            c.FillRound(curX + 4 * s, pillY + (pillH - dsz) / 2, dsz, dsz, dsz / 2, 0xFF4ADE80);
-            textX += dotExtra;
-        }
-        ModernText(c, textX, pillY + (pillH - metaFontH) / 2, label, metaFontH, textCol);
-        curX += pw + 4 * s;
-    };
-
-    const std::string modeTag = ToNiceTitle(UiLang::Tr(isGba ? "WIDESCREEN" : "WIDESCREEN 3D"));
-    drawFrostedPill(modeTag, (platAccent & 0x00FFFFFFu) | 0x26000000u, MixArgb(0xFFE8E8F0u, platAccent, 26, 100));
-
-    const std::string rawStatus = g.comingSoon ? UiLang::Tr("COMING SOON") : !g.known ? UiLang::Tr("NOT PLAYABLE") : g.hasSave ? UiLang::Tr("SAVE FOUND") : UiLang::Tr("NEW GAME");
-    const std::string status = ToNiceTitle(rawStatus);
-    const uint32_t statusFg = !g.known && !g.comingSoon ? 0xFFFCA5A5 : g.comingSoon ? 0xFFC4B5FD : g.hasSave ? 0xFF86EFAC : 0xFFFDE68A;
-    const uint32_t statusBg = !g.known && !g.comingSoon ? 0x24EF4444 : g.comingSoon ? 0x248B5CF6 : g.hasSave ? 0x2234D399 : 0x24FBBF24;
-    drawFrostedPill(status, statusBg, statusFg, g.known && !g.comingSoon && g.hasSave);
-
-    // Subtle open vertical hairline dividing metadata from launch CTA column
     const int rpy = y + 4 * s;
     const int rph = h - 8 * s;
-    c.FillBlend(rpx - 4 * s, y + 6 * s, 1, h - 12 * s, 0x20FFFFFF);
-
-    if (totalGames > 0 && gameIdx >= 0)
-    {
-        char countBuf[32];
-        snprintf(countBuf, sizeof(countBuf), "%02d / %02d", gameIdx + 1, totalGames);
-        const std::string countStr = countBuf;
-        const int countFontH = std::max(13, 4 * s + 2);
-        const int cw = ModernTextWidth(countStr, countFontH);
-        ModernText(c, rpx + (rightPanelW - cw) / 2, rpy + 2 * s, countStr, countFontH, 0xFF9898A4, true);
-    }
-
-    // Live 9-band audio equalizer
     const int barsCount = 9;
     const int barW = 2 * s, barGap = s;
     const int barsTotalW = barsCount * barW + (barsCount - 1) * barGap;
@@ -1285,27 +1249,155 @@ inline void DrawDsiTopBanner(Canvas& c, int x, int y, int w, int h, const Game& 
         const uint32_t barCol = (musicBands && wave > 0.62f) ? MixArgb(platAccent, 0xFFFFFFFFu, 36, 100) : platAccent;
         c.FillRound(barsX + b * (barW + barGap), barsBaseY - bh, barW, bh, 1, barCol);
     }
+}
 
-    // Gradient Launch CTA Pill ("A  Jugar")
-    const std::string playText = ToNiceTitle(UiLang::Tr("PLAY"));
-    const int playFontH = std::max(16, 5 * s + 2);
-    const int badgeW = c.ButtonBadgeWidth("A", s);
-    const int playTextW = ModernTextWidth(playText, playFontH);
-    const int playH = 13 * s;
-    const int playW = std::min(rightPanelW - 4 * s, badgeW + 4 * s + playTextW + 12 * s);
-    const int playX = rpx + (rightPanelW - playW) / 2;
-    const int playY = rpy + rph - playH - 2 * s;
-    const int playRad = std::max(3, 3 * s);
-    const uint32_t ctaAccent = baseTheme;
-    c.GlowRound(playX, playY, playW, playH, playRad, s, (ctaAccent & 0x00FFFFFFu) | 0x42000000u);
-    c.FillGradV(playX, playY, playW, playH,
-                MixArgb(ctaAccent, 0xFFFFFFFFu, 14, 100),
-                MixArgb(ctaAccent, 0xFF141418u, 28, 100), playRad);
-    c.OutlineRound(playX, playY, playW, playH, playRad, 1, MixArgb(ctaAccent, 0xFFFFFFFFu, 38, 100));
-    const int innerW = badgeW + 4 * s + playTextW;
-    const int innerX = playX + (playW - innerW) / 2;
-    c.DrawButtonBadge(innerX, playY + (playH - 11 * s) / 2, "A", s, 0xFF141418u, 0xFFFFFFFFu, 0xDDFFFFFFu);
-    ModernText(c, innerX + badgeW + 4 * s, playY + (playH - playFontH) / 2, playText, playFontH, 0xFFFFFFFFu, true);
+inline void DrawDsiTopBannerImpl(Canvas& c, int x, int y, int w, int h, const Game& g, int s, uint32_t accent,
+                                 int gameIdx, int totalGames, const float* musicBands, float t,
+                                 bool drawStatic, bool drawCart, bool drawBars)
+{
+    const bool isGba = (g.platform == GBA);
+    const bool isGb = (g.platform == GB);
+    const uint32_t gameTint = GameAccentTint(g.name, g.platform);
+    const uint32_t baseTheme = accent ? accent : (isGba ? 0xFF8C7DB5u : isGb ? 0xFF56A87Cu : 0xFFE53945u);
+    const uint32_t platAccent = MixArgb(baseTheme, gameTint ? gameTint : baseTheme, 20, 100);
+
+    const int artSz = h - 8 * s;
+    const int artW = !g.art.empty() ? artSz : (artSz - 2 * s);
+    const int artX = x + 6 * s;
+
+    if (drawStatic)
+    {
+        // Clean frosted graphite Hero Card with subtle game-accent aura
+        const int rad = std::max(4, 5 * s);
+        const uint32_t glassTop = (MixArgb(0xFF1A1A21u, platAccent, 10, 100) & 0x00FFFFFFu) | 0xEE000000u;
+        const uint32_t glassBot = (MixArgb(0xFF101015u, platAccent, 5, 100) & 0x00FFFFFFu) | 0xF2000000u;
+        const uint32_t glassBd = MixArgb(0xFF30303Bu, platAccent, 24, 100);
+        c.ShadowRound(x, y, w, h, rad, 2 * s, 90);
+        c.GlowRound(x, y, w, h, rad, 2 * s, (platAccent & 0x00FFFFFFu) | 0x16000000u);
+        c.FillGlass(x, y, w, h, rad, glassTop, glassBot, glassBd, 1);
+        c.Fill(x + rad, y + 1, std::max(0, w - 2 * rad), 1, (platAccent & 0x00FFFFFFu) | 0x55000000u);
+
+        // Subtle clipped concentric ring watermark behind the right side of the Hero Card
+        c.DrawGeometricWatermark(x + w - 62 * s, y + h / 2 + 6 * s, 54 * s,
+                                (platAccent & 0x00FFFFFFu) | 0x14000000u,
+                                x + 2, y + 2, x + w - 2, y + h - 2);
+
+        if (!g.art.empty())
+        {
+            const int artY = y + 4 * s;
+            const int mRad = std::max(3, 4 * s);
+            c.GlowRound(artX - s, artY - s, artW + 2 * s, artSz + 2 * s, 4 * s, 2 * s, (platAccent & 0x00FFFFFFu) | 0x1E000000u);
+            c.ShadowRound(artX, artY, artW, artSz, mRad, s, 80);
+            DrawRoundedCoverArt(c, artX, artY, artW, artSz, mRad, g.art);
+            c.OutlineRound(artX, artY, artW, artSz, mRad, 1, (platAccent & 0x00FFFFFFu) | 0x66000000u);
+        }
+
+        // Center: Eyebrow ("NINTENDO DS · NTR-IPKE"), Bold Game Title, and 2 Borderless Frosted Pills
+        const int contentX = artX + artW + 8 * s;
+        const int rightPanelW = 78 * s;
+        const int rpx = x + w - rightPanelW - 4 * s;
+        const int maxTextW = std::max(40, rpx - contentX - 10 * s);
+
+        std::string serial = (isGb ? "CGB-" : isGba ? "AGB-" : "NTR-")
+                           + (isGba && g.code.rfind("GBA-", 0) == 0 ? g.code.substr(4) : g.code);
+        for (char& ch : serial) ch = (char)toupper((unsigned char)ch);
+        const std::string subName = isGba ? "GBA" : isGb ? "GB / GBC" : "DS";
+        const std::string subHeader = g.code.empty() ? subName : (subName + "  ·  " + serial);
+        const int subFontH = std::max(13, 4 * s + 2);
+
+        std::string title = TitleCase(g.name);
+        int titleH = std::max(26, 12 * s);
+        while (titleH > 18 && ModernTextWidth(title, titleH) > maxTextW) --titleH;
+
+        const int pillH = 11 * s;
+        const int metaFontH = std::max(14, 5 * s);
+        const int totalTextH = subFontH + 2 * s + titleH + 4 * s + pillH;
+        const int startY = y + (h - totalTextH) / 2;
+
+        ModernText(c, contentX, startY, subHeader, subFontH, MixArgb(0xFFE4E4ECu, platAccent, 48, 100), true);
+
+        const int titleY = startY + subFontH + 2 * s;
+        ModernText(c, contentX, titleY, title, titleH, 0xFFFFFFFF, true);
+
+        int curX = contentX;
+        const int pillY = titleY + titleH + 4 * s;
+        auto drawFrostedPill = [&](const std::string& label, uint32_t bgCol, uint32_t textCol, bool greenDot = false) {
+            const int tw = ModernTextWidth(label, metaFontH);
+            const int dotExtra = greenDot ? (6 * s) : 0;
+            const int pw = tw + dotExtra + 8 * s;
+            if (curX + pw > rpx - 6 * s) return;
+            c.FillRound(curX, pillY, pw, pillH, 3 * s, bgCol);
+            int textX = curX + 4 * s;
+            if (greenDot)
+            {
+                const int dsz = std::max(4, 2 * s);
+                c.FillRound(curX + 4 * s, pillY + (pillH - dsz) / 2, dsz, dsz, dsz / 2, 0xFF4ADE80);
+                textX += dotExtra;
+            }
+            ModernText(c, textX, pillY + (pillH - metaFontH) / 2, label, metaFontH, textCol);
+            curX += pw + 4 * s;
+        };
+
+        const std::string modeTag = ToNiceTitle(UiLang::Tr(isGba ? "WIDESCREEN" : "WIDESCREEN 3D"));
+        drawFrostedPill(modeTag, (platAccent & 0x00FFFFFFu) | 0x26000000u, MixArgb(0xFFE8E8F0u, platAccent, 26, 100));
+
+        const std::string rawStatus = g.comingSoon ? UiLang::Tr("COMING SOON") : !g.known ? UiLang::Tr("NOT PLAYABLE") : g.hasSave ? UiLang::Tr("SAVE FOUND") : UiLang::Tr("NEW GAME");
+        const std::string status = ToNiceTitle(rawStatus);
+        const uint32_t statusFg = !g.known && !g.comingSoon ? 0xFFFCA5A5 : g.comingSoon ? 0xFFC4B5FD : g.hasSave ? 0xFF86EFAC : 0xFFFDE68A;
+        const uint32_t statusBg = !g.known && !g.comingSoon ? 0x24EF4444 : g.comingSoon ? 0x248B5CF6 : g.hasSave ? 0x2234D399 : 0x24FBBF24;
+        drawFrostedPill(status, statusBg, statusFg, g.known && !g.comingSoon && g.hasSave);
+
+        // Subtle open vertical hairline dividing metadata from launch CTA column
+        const int rpy = y + 4 * s;
+        const int rph = h - 8 * s;
+        c.FillBlend(rpx - 4 * s, y + 6 * s, 1, h - 12 * s, 0x20FFFFFF);
+
+        if (totalGames > 0 && gameIdx >= 0)
+        {
+            char countBuf[32];
+            snprintf(countBuf, sizeof(countBuf), "%02d / %02d", gameIdx + 1, totalGames);
+            const std::string countStr = countBuf;
+            const int countFontH = std::max(13, 4 * s + 2);
+            const int cw = ModernTextWidth(countStr, countFontH);
+            ModernText(c, rpx + (rightPanelW - cw) / 2, rpy + 2 * s, countStr, countFontH, 0xFF9898A4, true);
+        }
+
+        // Gradient Launch CTA Pill ("A  Jugar")
+        const std::string playText = ToNiceTitle(UiLang::Tr("PLAY"));
+        const int playFontH = std::max(16, 5 * s + 2);
+        const int badgeW = c.ButtonBadgeWidth("A", s);
+        const int playTextW = ModernTextWidth(playText, playFontH);
+        const int playH = 13 * s;
+        const int playW = std::min(rightPanelW - 4 * s, badgeW + 4 * s + playTextW + 12 * s);
+        const int playX = rpx + (rightPanelW - playW) / 2;
+        const int playY = rpy + rph - playH - 2 * s;
+        const int playRad = std::max(3, 3 * s);
+        const uint32_t ctaAccent = baseTheme;
+        c.GlowRound(playX, playY, playW, playH, playRad, s, (ctaAccent & 0x00FFFFFFu) | 0x42000000u);
+        c.FillGradV(playX, playY, playW, playH,
+                    MixArgb(ctaAccent, 0xFFFFFFFFu, 14, 100),
+                    MixArgb(ctaAccent, 0xFF141418u, 28, 100), playRad);
+        c.OutlineRound(playX, playY, playW, playH, playRad, 1, MixArgb(ctaAccent, 0xFFFFFFFFu, 38, 100));
+        const int innerW = badgeW + 4 * s + playTextW;
+        const int innerX = playX + (playW - innerW) / 2;
+        c.DrawButtonBadge(innerX, playY + (playH - 11 * s) / 2, "A", s, 0xFF141418u, 0xFFFFFFFFu, 0xDDFFFFFFu);
+        ModernText(c, innerX + badgeW + 4 * s, playY + (playH - playFontH) / 2, playText, playFontH, 0xFFFFFFFFu, true);
+    }
+
+    if (drawCart && g.art.empty())
+    {
+        const int artY = y + 4 * s + (int)(1.5f * sinf(t * 3.0f));
+        c.GlowRound(artX - s, artY - s, artW + 2 * s, artSz + 2 * s, 4 * s, 2 * s, (platAccent & 0x00FFFFFFu) | 0x1E000000u);
+        DrawPhysicalCartridge(c, artX, artY, artW, artSz, g.platform, g.hasIcon ? g.icon : nullptr, g.code, g.name, s, 2);
+    }
+
+    if (drawBars)
+        DrawDsiTopBannerEqualizer(c, x, y, w, h, s, platAccent, t, musicBands);
+}
+
+inline void DrawDsiTopBanner(Canvas& c, int x, int y, int w, int h, const Game& g, int s, uint32_t accent, int gameIdx = 0, int totalGames = 0, const float* musicBands = nullptr)
+{
+    DrawDsiTopBannerImpl(c, x, y, w, h, g, s, accent, gameIdx, totalGames, musicBands, AnimTime(), true, true, true);
 }
 
 // Renders a glossy Wii U / Nintendo 3DS Channel Plaza Tile with physical cartridge & title footer
@@ -1725,36 +1817,130 @@ inline void Draw(Canvas& c, const std::vector<Game>& games, int tab, int selecte
     const uint32_t spotAccent = !hasSelected ? th.frame : MixArgb(th.frame, heroAccent, 15, 100);
     const uint32_t bgTop = (th.bg == 0xFF0D0D11) ? 0xFF131318 : th.bg;
     const uint32_t bgBot = 0xFF09090C;
-    c.FillGradV(0, 0, c.w, c.h, bgTop, bgBot, 0);
-    DrawDsMesh(c, s, spotAccent);
-    if (th.background)
-        if (const uint32_t* bgPx = th.background->Fitted(c.w, c.h)) std::copy(bgPx, bgPx + (size_t)c.w * c.h, c.px.begin());
 
-    // Unified Poké-Modern graphite top bar with vector Poké Ball mark, integrated tabs, settings & clock
     const int bandH = grid.bandH;
-    c.FillGradV(0, 0, c.w, bandH, 0xFF17171D, 0xFF101015, 0);
-    c.FillBlend(0, bandH, c.w, std::max(1, s / 2), (spotAccent & 0x00FFFFFFu) | 0x45000000u);
-    c.FillBlend(0, bandH + 1, c.w, 2 * s, 0x3A000000);
+    const int tabStep = TabStep(c, s);
+    const int segW = TABS * tabStep + 8 * s;
+    const int segX = (c.w - segW) / 2;
+    const int segY = grid.tabsY - s;
+    const int segH = grid.tabsH + 2 * s;
+    const int dockH = 18 * s;
+    const uint64_t bgGen = th.background ? th.background->gen : 0;
+    const size_t bgSize = th.background ? th.background->px.size() : 0;
+    const uint64_t hintHash = note.empty() ? HashString64(hintText) : 0;
 
-    const int logoH = 9 * s, logoW = 11 * s;
-    DrawDsLogo(c, 12 * s, (bandH - logoH) / 2, s, spotAccent);
-    const std::string title = "NoSplitNX";
-    const int topFontH = std::max(20, 8 * s);
-    const int titleX = 12 * s + logoW + 5 * s;
-    c.ModernText(titleX, (bandH - topFontH) / 2, title, topFontH, th.title, true);
-    const int titleW = c.ModernTextWidth(title, topFontH);
-
-    // Quick-access Settings pill in top-right beside the Clock capsule
+    // Cache the static chrome layer (backdrop, top header, tabs shell, and static dock bar).
+    struct ChromeCache
     {
-        int sx = 0, sy = 0, sw = 0, sh = 0;
-        if (SettingsPillRect(c, sx, sy, sw, sh) && sx > titleX + titleW + 8 * s)
+        int w = 0, h = 0, s = 0, lang = -1;
+        uint32_t bgTop = 0, bgBot = 0, spotAccent = 0, frame = 0, title = 0, hint = 0;
+        const Background* bgPtr = nullptr;
+        uint64_t bgGen = 0, hintHash = 0;
+        size_t bgSize = 0;
+        bool noteEmpty = true;
+        std::vector<uint32_t> px;
+    };
+    static ChromeCache chrome;
+    if (chrome.w != c.w || chrome.h != c.h || chrome.s != s || chrome.lang != UiLang::lang ||
+        chrome.bgTop != bgTop || chrome.bgBot != bgBot || chrome.spotAccent != spotAccent ||
+        chrome.frame != th.frame || chrome.title != th.title || chrome.hint != th.hint ||
+        chrome.bgPtr != th.background || chrome.bgGen != bgGen || chrome.bgSize != bgSize ||
+        chrome.noteEmpty != note.empty() || chrome.hintHash != hintHash || chrome.px.size() != (size_t)c.w * c.h)
+    {
+        Canvas cc;
+        cc.Resize(c.w, c.h);
+        FillBackdropCached(cc, s, bgTop, bgBot, spotAccent, th.background);
+
+        // Unified Poké-Modern graphite top bar with vector logo, settings pill & tabs container
+        cc.FillGradV(0, 0, cc.w, bandH, 0xFF17171D, 0xFF101015, 0);
+        cc.FillBlend(0, bandH, cc.w, std::max(1, s / 2), (spotAccent & 0x00FFFFFFu) | 0x45000000u);
+        cc.FillBlend(0, bandH + 1, cc.w, 2 * s, 0x3A000000);
+
+        const int logoH = 9 * s, logoW = 11 * s;
+        DrawDsLogo(cc, 12 * s, (bandH - logoH) / 2, s, spotAccent);
+        const std::string title = "NoSplitNX";
+        const int topFontH = std::max(20, 8 * s);
+        const int titleX = 12 * s + logoW + 5 * s;
+        cc.ModernText(titleX, (bandH - topFontH) / 2, title, topFontH, th.title, true);
+        const int titleW = cc.ModernTextWidth(title, topFontH);
+
         {
-            const std::string settLabel = "Y: " + ToNiceTitle(UiLang::Tr("SETTINGS"));
-            const int settFontH = std::max(12, 5 * s - 1);
-            c.FillGlass(sx, sy, sw, sh, 3 * s, 0xCC22222B, 0xCC16161D, 0xFF383844, 1);
-            c.ModernText(sx + 5 * s, sy + (sh - settFontH) / 2, settLabel, settFontH, 0xFFE8E8F0, true);
+            int sx = 0, sy = 0, sw = 0, sh = 0;
+            if (SettingsPillRect(cc, sx, sy, sw, sh) && sx > titleX + titleW + 8 * s)
+            {
+                const std::string settLabel = "Y: " + ToNiceTitle(UiLang::Tr("SETTINGS"));
+                const int settFontH = std::max(12, 5 * s - 1);
+                cc.FillGlass(sx, sy, sw, sh, 3 * s, 0xCC22222B, 0xCC16161D, 0xFF383844, 1);
+                cc.ModernText(sx + 5 * s, sy + (sh - settFontH) / 2, settLabel, settFontH, 0xFFE8E8F0, true);
+            }
         }
+
+        cc.FillGlass(segX, segY, segW, segH, std::max(3, 4 * s), 0x9015151B, 0x900E0E12, 0x24FFFFFF, 1);
+        const int badgeH = 12 * s;
+        cc.DrawButtonBadge(segX - cc.ButtonBadgeWidth("L", s) - 5 * s, segY + (segH - badgeH) / 2, "L", s, 0xFF23232C, 0xFFE8E8F0, 0xFF3D3D4A);
+        cc.DrawButtonBadge(segX + segW + 5 * s, segY + (segH - badgeH) / 2, "R", s, 0xFF23232C, 0xFFE8E8F0, 0xFF3D3D4A);
+
+        cc.FillGlass(0, cc.h - dockH, cc.w, dockH, 0, 0xEE131319, 0xF40A0A0E, 0x22FFFFFF, 1);
+        cc.FillBlend(0, cc.h - dockH, cc.w, 1, (spotAccent & 0x00FFFFFFu) | 0x60000000u);
+
+        if (note.empty())
+        {
+            struct DockItem { const char* badge; const char* label; };
+            static const DockItem items[] = {
+                { "A", "PLAY" }, { "Y", "SETTINGS" }, { "X", "RANDOM" }, { "L/R", "TABS" }, { "+", "QUIT" }
+            };
+            const int itemCount = 5;
+            const int bh = 12 * s;
+            const int dockFontH = std::max(16, 5 * s + 2);
+            int totalW = 0;
+            int widths[itemCount];
+            for (int i = 0; i < itemCount; i++)
+            {
+                const std::string trLabel = ToNiceTitle(UiLang::Tr(items[i].label));
+                const int bw = cc.ButtonBadgeWidth(items[i].badge, s);
+                widths[i] = bw + ModernTextWidth(trLabel, dockFontH) + 6 * s;
+                totalW += widths[i];
+            }
+            const int itemGap = 14 * s;
+            totalW += (itemCount - 1) * itemGap;
+
+            if (totalW <= cc.w - 16 * s)
+            {
+                int dx = (cc.w - totalW) / 2;
+                const int by = cc.h - dockH + (dockH - bh) / 2;
+                for (int i = 0; i < itemCount; i++)
+                {
+                    const std::string trLabel = ToNiceTitle(UiLang::Tr(items[i].label));
+                    const int bw = cc.ButtonBadgeWidth(items[i].badge, s);
+                    cc.DrawButtonBadge(dx, by, items[i].badge, s, 0xFF24242D, 0xFFFFFFFF, 0xFF3E3E4B);
+                    ModernText(cc, dx + bw + 5 * s, by + (bh - dockFontH) / 2, trLabel, dockFontH, 0xFFDCDCE4, true);
+                    dx += widths[i] + itemGap;
+                }
+            }
+            else
+            {
+                const std::string fallbackHint = "A: " + ToNiceTitle(UiLang::Tr("PLAY"))
+                    + "   Y: " + ToNiceTitle(UiLang::Tr("SETTINGS"))
+                    + "   X: " + ToNiceTitle(UiLang::Tr("RANDOM"))
+                    + "   L / R: " + ToNiceTitle(UiLang::Tr("TABS"))
+                    + "   +: " + ToNiceTitle(UiLang::Tr("QUIT"));
+                const std::string hint = !hintText.empty() ? ToNiceSentence(UiLang::Tr(hintText)) : fallbackHint;
+                int hintH = 13;
+                while (hintH > 9 && ModernTextWidth(hint, hintH) > cc.w - 16 * s) --hintH;
+                ModernText(cc, (cc.w - ModernTextWidth(hint, hintH)) / 2, cc.h - 13 * s, hint, hintH, th.hint);
+            }
+        }
+
+        chrome.w = c.w; chrome.h = c.h; chrome.s = s; chrome.lang = UiLang::lang;
+        chrome.bgTop = bgTop; chrome.bgBot = bgBot; chrome.spotAccent = spotAccent;
+        chrome.frame = th.frame; chrome.title = th.title; chrome.hint = th.hint;
+        chrome.bgPtr = th.background; chrome.bgGen = bgGen; chrome.bgSize = bgSize;
+        chrome.noteEmpty = note.empty(); chrome.hintHash = hintHash;
+        chrome.px.swap(cc.px);
     }
+
+    std::copy_n(chrome.px.data(), (size_t)c.w * c.h, c.px.data());
+    c.x0d = 0; c.y0d = 0; c.x1d = c.w; c.y1d = c.h;
 
     // Right: Frameless dark-glass Date, Time & 3-bar battery capsule
     int yr = 0, mo = 0, dy = 0, hr = 0, mn = 0, sc = 0;
@@ -1798,25 +1984,105 @@ inline void Draw(Canvas& c, const std::vector<Game>& games, int tab, int selecte
         DrawDsBattery(c, clockX + clockW - 17 * s, clockY + (clockH - 8 * s) / 2, s, 3);
     }
 
-    // Hero Showcase Card
+    // Hero Showcase Card (static backdrop+artwork+metadata cached per selected game)
     if (grid.bannerH > 0 && hasSelected)
     {
         const int spotIdx = v.SpotOf(selected);
-        DrawDsiTopBanner(c, 24 * s, grid.bannerY, c.w - 48 * s, grid.bannerH, games[selected], s, spotAccent,
-                         spotIdx >= 0 ? spotIdx : 0, (int)v.spots.size(), musicBands);
+        const int hx = 24 * s, hy = grid.bannerY, hw = c.w - 48 * s, hh = grid.bannerH;
+        const Game& hg = games[selected];
+        const uint64_t hgHash = GameVisualHash(hg);
+        const int pad = 2 * s + 1;
+        const int rx0 = std::max(0, hx - pad), ry0 = std::max(0, hy - pad);
+        const int rx1 = std::min(c.w, hx + hw + pad), ry1 = std::min(c.h, hy + hh + pad);
+        const int rw = rx1 - rx0, rh = ry1 - ry0;
+
+        struct HeroCache
+        {
+            int w = 0, h = 0, s = 0, lang = -1, hx = 0, hy = 0, hw = 0, hh = 0, spotIdx = -1, total = -1;
+            uint32_t spotAccent = 0, bgTop = 0, bgBot = 0, frame = 0;
+            const Background* bgPtr = nullptr;
+            uint64_t bgGen = 0, gHash = 0;
+            size_t bgSize = 0;
+            int snapX = 0, snapY = 0, snapW = 0, snapH = 0;
+            int cartW = 0, cartH = 0;
+            std::vector<uint32_t> snapPx;
+            std::vector<uint32_t> cartPx;
+        };
+        static HeroCache hero;
+        const int totalSpots = (int)v.spots.size();
+        const int showIdx = spotIdx >= 0 ? spotIdx : 0;
+        if (hero.w != c.w || hero.h != c.h || hero.s != s || hero.lang != UiLang::lang ||
+            hero.hx != hx || hero.hy != hy || hero.hw != hw || hero.hh != hh ||
+            hero.spotIdx != showIdx || hero.total != totalSpots ||
+            hero.spotAccent != spotAccent || hero.bgTop != bgTop || hero.bgBot != bgBot || hero.frame != th.frame ||
+            hero.bgPtr != th.background || hero.bgGen != bgGen || hero.bgSize != bgSize || hero.gHash != hgHash ||
+            hero.snapW != rw || hero.snapH != rh)
+        {
+            Canvas hc;
+            hc.Resize(rw, rh);
+            for (int yy = 0; yy < rh; yy++)
+                std::copy_n(&chrome.px[(size_t)(ry0 + yy) * c.w + rx0], rw, &hc.px[(size_t)yy * rw]);
+            DrawDsiTopBannerImpl(hc, hx - rx0, hy - ry0, hw, hh, hg, s, spotAccent, showIdx, totalSpots, nullptr, 0.0f, true, false, false);
+
+            hero.cartPx.clear();
+            hero.cartW = hero.cartH = 0;
+            if (hg.art.empty())
+            {
+                const bool isGba = (hg.platform == GBA);
+                const bool isGb = (hg.platform == GB);
+                const uint32_t gameTint = GameAccentTint(hg.name, hg.platform);
+                const uint32_t baseTheme = spotAccent ? spotAccent : (isGba ? 0xFF8C7DB5u : isGb ? 0xFF56A87Cu : 0xFFE53945u);
+                const uint32_t platAccent = MixArgb(baseTheme, gameTint ? gameTint : baseTheme, 20, 100);
+                const int artSz = hh - 8 * s;
+                const int artW = artSz - 2 * s;
+                const int cp = 3 * s;
+                Canvas mc;
+                mc.Resize(artW + 2 * cp, artSz + 2 * cp);
+                mc.GlowRound(cp - s, cp - s, artW + 2 * s, artSz + 2 * s, 4 * s, 2 * s, (platAccent & 0x00FFFFFFu) | 0x1E000000u);
+                DrawPhysicalCartridge(mc, cp, cp, artW, artSz, hg.platform, hg.hasIcon ? hg.icon : nullptr, hg.code, hg.name, s, 2);
+                hero.cartW = mc.w;
+                hero.cartH = mc.h;
+                hero.cartPx.swap(mc.px);
+            }
+
+            hero.w = c.w; hero.h = c.h; hero.s = s; hero.lang = UiLang::lang;
+            hero.hx = hx; hero.hy = hy; hero.hw = hw; hero.hh = hh;
+            hero.spotIdx = showIdx; hero.total = totalSpots;
+            hero.spotAccent = spotAccent; hero.bgTop = bgTop; hero.bgBot = bgBot; hero.frame = th.frame;
+            hero.bgPtr = th.background; hero.bgGen = bgGen; hero.bgSize = bgSize; hero.gHash = hgHash;
+            hero.snapX = rx0; hero.snapY = ry0; hero.snapW = rw; hero.snapH = rh;
+            hero.snapPx.swap(hc.px);
+        }
+
+        for (int yy = 0; yy < hero.snapH; yy++)
+            std::copy_n(&hero.snapPx[(size_t)yy * hero.snapW], hero.snapW, &c.px[(size_t)(hero.snapY + yy) * c.w + hero.snapX]);
+
+        if (hg.art.empty() && !hero.cartPx.empty())
+        {
+            const int cp = 3 * s;
+            const int cx0 = hx + 6 * s - cp;
+            const int cy0 = hy + 4 * s + (int)(1.5f * sinf(t * 3.0f)) - cp;
+            for (int yy = std::max(0, -cy0); yy < std::min(hero.cartH, c.h - cy0); yy++)
+            {
+                const uint32_t* srcRow = &hero.cartPx[(size_t)yy * hero.cartW];
+                uint32_t* dstRow = &c.px[(size_t)(cy0 + yy) * c.w];
+                for (int xx = std::max(0, -cx0); xx < std::min(hero.cartW, c.w - cx0); xx++)
+                {
+                    const uint32_t spx = srcRow[xx];
+                    const uint32_t sa = spx >> 24;
+                    if (sa == 255) dstRow[cx0 + xx] = spx;
+                    else if (sa > 0) Canvas::BlendPixel(dstRow[cx0 + xx], spx);
+                }
+            }
+        }
+
+        const bool isGba = (hg.platform == GBA);
+        const bool isGb = (hg.platform == GB);
+        const uint32_t gameTint = GameAccentTint(hg.name, hg.platform);
+        const uint32_t baseTheme = spotAccent ? spotAccent : (isGba ? 0xFF8C7DB5u : isGb ? 0xFF56A87Cu : 0xFFE53945u);
+        const uint32_t platAccent = MixArgb(baseTheme, gameTint ? gameTint : baseTheme, 20, 100);
+        DrawDsiTopBannerEqualizer(c, hx, hy, hw, hh, s, platAccent, t, musicBands);
     }
-
-    // Segmented console filter tabs (embedded in top bar on wide screens, below header when narrow)
-    const int tabStep = TabStep(c, s);
-    const int segW = TABS * tabStep + 8 * s;
-    const int segX = (c.w - segW) / 2;
-    const int segY = grid.tabsY - s;
-    const int segH = grid.tabsH + 2 * s;
-    c.FillGlass(segX, segY, segW, segH, std::max(3, 4 * s), 0x9015151B, 0x900E0E12, 0x24FFFFFF, 1);
-
-    const int badgeH = 12 * s;
-    c.DrawButtonBadge(segX - c.ButtonBadgeWidth("L", s) - 5 * s, segY + (segH - badgeH) / 2, "L", s, 0xFF23232C, 0xFFE8E8F0, 0xFF3D3D4A);
-    c.DrawButtonBadge(segX + segW + 5 * s, segY + (segH - badgeH) / 2, "R", s, 0xFF23232C, 0xFFE8E8F0, 0xFF3D3D4A);
 
     for (int tIdx = 0; tIdx < TABS; tIdx++)
     {
@@ -1869,6 +2135,132 @@ inline void Draw(Canvas& c, const std::vector<Game>& games, int tab, int selecte
         ModernText(c, ex + 12 * s, ey + 6 * s, none, 14, th.hint);
     }
 
+    // Cache rendered carousel cards so scrolling and idle frames blit cached sprites cleanly.
+    struct CardEntry
+    {
+        uint64_t gHash = 0;
+        uint32_t thFrame = 0, ringAccent = 0;
+        int tile = 0, tileH = 0, s = 0, lang = -1;
+        bool sel = false;
+        uint64_t lastUse = 0;
+        std::vector<uint32_t> px;
+    };
+    static std::vector<CardEntry> cardCache;
+    static uint64_t cardTick = 0;
+    const size_t maxCachedCards = 48;
+
+    auto renderOrGetCard = [&](const Game& g, bool sel, uint32_t ringAccent) -> const std::vector<uint32_t>& {
+        const uint64_t gh = GameVisualHash(g);
+        const uint64_t tick = ++cardTick;
+        for (CardEntry& ce : cardCache)
+        {
+            if (ce.gHash == gh && ce.sel == sel && ce.tile == tile && ce.tileH == tileH &&
+                ce.s == s && ce.lang == UiLang::lang && ce.ringAccent == ringAccent &&
+                (!g.comingSoon || ce.thFrame == th.frame))
+            {
+                ce.lastUse = tick;
+                return ce.px;
+            }
+        }
+        CardEntry* target = nullptr;
+        if (cardCache.size() < maxCachedCards)
+        {
+            cardCache.emplace_back();
+            target = &cardCache.back();
+        }
+        else
+        {
+            size_t oldest = 0;
+            for (size_t i = 1; i < cardCache.size(); i++)
+                if (cardCache[i].lastUse < cardCache[oldest].lastUse) oldest = i;
+            target = &cardCache[oldest];
+        }
+
+        Canvas tc;
+        tc.Resize(tile, tileH);
+        const uint32_t cardTop = sel ? 0xFF1C1C23 : 0xFF16161C;
+        const uint32_t cardBot = sel ? 0xFF121217 : 0xFF0E0E13;
+        const uint32_t cardBorder = sel ? MixArgb(0xFFE8E8F0u, ringAccent, 42, 100) : 0xFF2C2C36;
+        tc.FillGlass(0, 0, tile, tileH, cardRad, cardTop, cardBot, cardBorder, 1);
+
+        if (!g.art.empty())
+        {
+            const int artPad = std::max(2, s / 2 + 1);
+            const int artW = tile - 2 * artPad, artH = tileH - 2 * artPad;
+            const int artRad = std::max(2, cardRad - artPad);
+            DrawRoundedCoverArt(tc, artPad, artPad, artW, artH, artRad, g.art);
+
+            const int scrimH = std::min(artH / 2, 28 * s);
+            const int scrimY = artPad + artH - scrimH;
+            for (int row = 0; row < scrimH; row++)
+            {
+                const uint32_t a = (uint32_t)(row * 225 / std::max(1, scrimH));
+                tc.FillBlend(artPad, scrimY + row, artW, 1, (a << 24) | 0x000A0A0Eu);
+            }
+            std::string cardTitle = ShortCardTitle(g.name);
+            int nameFontH = std::max(16, (tile >= 300 ? 8 : 7) * s);
+            while (nameFontH > std::max(12, 4 * s + 2) && ModernTextWidth(cardTitle, nameFontH) > artW - 10 * s)
+                --nameFontH;
+            if (ModernTextWidth(cardTitle, nameFontH) > artW - 10 * s)
+            {
+                while (cardTitle.size() > 4 && ModernTextWidth(cardTitle + "...", nameFontH) > artW - 10 * s)
+                {
+                    while (!cardTitle.empty() && ((unsigned char)cardTitle.back() & 0xC0) == 0x80) cardTitle.pop_back();
+                    if (!cardTitle.empty()) cardTitle.pop_back();
+                }
+                cardTitle += "...";
+            }
+            const int nw = ModernTextWidth(cardTitle, nameFontH);
+            ModernText(tc, (tile - nw) / 2, artPad + artH - nameFontH - 5 * s, cardTitle, nameFontH, sel ? 0xFFFFFFFF : 0xFFE6E6EE, true);
+
+            const char* platText = g.platform == GBA ? "GBA" : g.platform == GB ? "GB/C" : "NDS";
+            const uint32_t platBg = g.platform == GBA ? 0xCC2A243A : g.platform == GB ? 0xCC193227 : 0xCC181820;
+            const int badgeFontH = std::max(12, 4 * s + 2);
+            const int bW = ModernTextWidth(platText, badgeFontH) + 8 * s;
+            const int bH = 10 * s;
+            const int bx = 5 * s, by = 5 * s;
+            tc.FillRound(bx, by, bW, bH, 3 * s, platBg);
+            ModernText(tc, bx + 4 * s, by + (bH - badgeFontH) / 2, platText, badgeFontH, 0xFFF2F2F6, true);
+
+            if (g.hasSave)
+            {
+                const int dotR = std::max(3, 2 * s + 1);
+                const int dx = tile - 6 * s - dotR * 2;
+                const int dy = by + (bH - dotR * 2) / 2;
+                tc.FillRound(dx - s, dy - s, (dotR + s) * 2, (dotR + s) * 2, dotR + s, 0x3834D399);
+                tc.FillRound(dx, dy, dotR * 2, dotR * 2, dotR, 0xFF4ADE80);
+            }
+        }
+        else
+        {
+            DrawCartridgeCase(tc, 0, 0, tile, tileH, g.platform, g.hasIcon ? g.icon : nullptr, g.code, g.name, s, g.hasSave, sel);
+        }
+
+        if (g.comingSoon)
+        {
+            tc.FillBlend(0, 0, tile, tileH, 0xAA08080C);
+            const std::string soon = UiLang::Tr("COMING SOON");
+            const int soonH = 16;
+            const int bannerH = 16 * s;
+            const int bannerY = (tileH - bannerH) / 2;
+            tc.FillRound(2 * s, bannerY, tile - 4 * s, bannerH, 3 * s, 0xF016161D);
+            tc.OutlineRound(2 * s, bannerY, tile - 4 * s, bannerH, 3 * s, 1, th.frame);
+            ModernText(tc, (tile - ModernTextWidth(soon, soonH)) / 2, bannerY + 3 * s, soon, soonH, th.title, true);
+        }
+
+        target->gHash = gh;
+        target->thFrame = th.frame;
+        target->ringAccent = ringAccent;
+        target->tile = tile;
+        target->tileH = tileH;
+        target->s = s;
+        target->lang = UiLang::lang;
+        target->sel = sel;
+        target->lastUse = tick;
+        target->px.swap(tc.px);
+        return target->px;
+    };
+
     // Poké-Modern Game Cards Carousel (crisp single focus border, full-bleed covers, smooth bottom title scrim)
     for (const View::Spot& sp : v.spots)
     {
@@ -1893,78 +2285,15 @@ inline void Draw(Canvas& c, const std::vector<Game>& games, int tab, int selecte
             c.ShadowRound(x, y + s, tile, tileH, cardRad, s, 60);
         }
 
-        const uint32_t cardTop = sel ? 0xFF1C1C23 : 0xFF16161C;
-        const uint32_t cardBot = sel ? 0xFF121217 : 0xFF0E0E13;
-        const uint32_t cardBorder = sel ? MixArgb(0xFFE8E8F0u, ringAccent, 42, 100) : 0xFF2C2C36;
-        c.FillGlass(x, y, tile, tileH, cardRad, cardTop, cardBot, cardBorder, 1);
-
-        if (!g.art.empty())
+        const std::vector<uint32_t>& cardPx = renderOrGetCard(g, sel, ringAccent);
+        const int yStart = std::max(0, -y), yEnd = std::min(tileH, c.h - y);
+        for (int dy = yStart; dy < yEnd; dy++)
         {
-            const int artPad = std::max(2, s / 2 + 1);
-            const int artX = x + artPad, artY = y + artPad;
-            const int artW = tile - 2 * artPad, artH = tileH - 2 * artPad;
-            const int artRad = std::max(2, cardRad - artPad);
-            DrawRoundedCoverArt(c, artX, artY, artW, artH, artRad, g.art);
-
-            // Smooth bottom gradient scrim + clean card title so box art and cartridges match typographically
-            const int scrimH = std::min(artH / 2, 28 * s);
-            const int scrimY = artY + artH - scrimH;
-            for (int row = 0; row < scrimH; row++)
-            {
-                const uint32_t a = (uint32_t)(row * 225 / std::max(1, scrimH));
-                c.FillBlend(artX, scrimY + row, artW, 1, (a << 24) | 0x000A0A0Eu);
-            }
-            std::string cardTitle = ShortCardTitle(g.name);
-            int nameFontH = std::max(16, (tile >= 300 ? 8 : 7) * s);
-            while (nameFontH > std::max(12, 4 * s + 2) && ModernTextWidth(cardTitle, nameFontH) > artW - 10 * s)
-                --nameFontH;
-            if (ModernTextWidth(cardTitle, nameFontH) > artW - 10 * s)
-            {
-                while (cardTitle.size() > 4 && ModernTextWidth(cardTitle + "...", nameFontH) > artW - 10 * s)
-                {
-                    while (!cardTitle.empty() && ((unsigned char)cardTitle.back() & 0xC0) == 0x80) cardTitle.pop_back();
-                    if (!cardTitle.empty()) cardTitle.pop_back();
-                }
-                cardTitle += "...";
-            }
-            const int nw = ModernTextWidth(cardTitle, nameFontH);
-            ModernText(c, x + (tile - nw) / 2, artY + artH - nameFontH - 5 * s, cardTitle, nameFontH, sel ? 0xFFFFFFFF : 0xFFE6E6EE, true);
-
-            // Borderless frosted console micro-pill top-left + save LED top-right
-            const char* platText = g.platform == GBA ? "GBA" : g.platform == GB ? "GB/C" : "NDS";
-            const uint32_t platBg = g.platform == GBA ? 0xCC2A243A : g.platform == GB ? 0xCC193227 : 0xCC181820;
-            const int badgeFontH = std::max(12, 4 * s + 2);
-            const int bW = ModernTextWidth(platText, badgeFontH) + 8 * s;
-            const int bH = 10 * s;
-            const int bx = x + 5 * s, by = y + 5 * s;
-            c.FillRound(bx, by, bW, bH, 3 * s, platBg);
-            ModernText(c, bx + 4 * s, by + (bH - badgeFontH) / 2, platText, badgeFontH, 0xFFF2F2F6, true);
-
-            if (g.hasSave)
-            {
-                const int dotR = std::max(3, 2 * s + 1);
-                const int dx = x + tile - 6 * s - dotR * 2;
-                const int dy = by + (bH - dotR * 2) / 2;
-                c.FillRound(dx - s, dy - s, (dotR + s) * 2, (dotR + s) * 2, dotR + s, 0x3834D399);
-                c.FillRound(dx, dy, dotR * 2, dotR * 2, dotR, 0xFF4ADE80);
-            }
-        }
-        else
-        {
-            DrawCartridgeCase(c, x, y, tile, tileH, g.platform, g.hasIcon ? g.icon : nullptr, g.code, g.name, s, g.hasSave, sel);
-        }
-
-        // COMING SOON overlay if unreleased
-        if (g.comingSoon)
-        {
-            c.FillBlend(x, y, tile, tileH, 0xAA08080C);
-            const std::string soon = UiLang::Tr("COMING SOON");
-            const int soonH = 16;
-            const int bannerH = 16 * s;
-            const int bannerY = y + (tileH - bannerH) / 2;
-            c.FillRound(x + 2 * s, bannerY, tile - 4 * s, bannerH, 3 * s, 0xF016161D);
-            c.OutlineRound(x + 2 * s, bannerY, tile - 4 * s, bannerH, 3 * s, 1, th.frame);
-            ModernText(c, x + (tile - ModernTextWidth(soon, soonH)) / 2, bannerY + 3 * s, soon, soonH, th.title, true);
+            int dx0 = 0, dx1 = tile;
+            Canvas::RoundedSpan(tile, tileH, cardRad, dy, dx0, dx1);
+            const int sx0 = std::max(dx0, -x), sx1 = std::min(dx1, c.w - x);
+            if (sx1 > sx0)
+                std::copy_n(&cardPx[(size_t)dy * tile + sx0], sx1 - sx0, &c.px[(size_t)(y + dy) * c.w + (x + sx0)]);
         }
 
         // Subtle glowing selection bar centered directly beneath the focused card
@@ -1995,11 +2324,6 @@ inline void Draw(Canvas& c, const std::vector<Game>& games, int tab, int selecte
         c.DrawChevron(arrX + arrW / 2, arrY + arrH / 2, std::max(2, s + 1), true, 0xFFFFFFFF);
     }
 
-    // Bottom controller dock bar with tactile button badges
-    const int dockH = 18 * s;
-    c.FillGlass(0, c.h - dockH, c.w, dockH, 0, 0xEE131319, 0xF40A0A0E, 0x22FFFFFF, 1);
-    c.FillBlend(0, c.h - dockH, c.w, 1, (spotAccent & 0x00FFFFFFu) | 0x60000000u);
-
     if (!note.empty())
     {
         const std::string trNote = ToNiceSentence(UiLang::Tr(note));
@@ -2011,53 +2335,6 @@ inline void Draw(Canvas& c, const std::vector<Game>& games, int tab, int selecte
         c.FillRound(nx, ny, nw, nh, 3 * s, 0xEE1C1C24);
         c.OutlineRound(nx, ny, nw, nh, 3 * s, 1, th.frame);
         ModernText(c, nx + 8 * s, ny + (nh - noteH) / 2, trNote, noteH, th.title, true);
-    }
-    else
-    {
-        struct DockItem { const char* badge; const char* label; };
-        static const DockItem items[] = {
-            { "A", "PLAY" }, { "Y", "SETTINGS" }, { "X", "RANDOM" }, { "L/R", "TABS" }, { "+", "QUIT" }
-        };
-        const int itemCount = 5;
-        const int bh = 12 * s;
-        const int dockFontH = std::max(16, 5 * s + 2);
-        int totalW = 0;
-        int widths[itemCount];
-        for (int i = 0; i < itemCount; i++)
-        {
-            const std::string trLabel = ToNiceTitle(UiLang::Tr(items[i].label));
-            const int bw = c.ButtonBadgeWidth(items[i].badge, s);
-            widths[i] = bw + ModernTextWidth(trLabel, dockFontH) + 6 * s;
-            totalW += widths[i];
-        }
-        const int itemGap = 14 * s;
-        totalW += (itemCount - 1) * itemGap;
-
-        if (totalW <= c.w - 16 * s)
-        {
-            int dx = (c.w - totalW) / 2;
-            const int by = c.h - dockH + (dockH - bh) / 2;
-            for (int i = 0; i < itemCount; i++)
-            {
-                const std::string trLabel = ToNiceTitle(UiLang::Tr(items[i].label));
-                const int bw = c.ButtonBadgeWidth(items[i].badge, s);
-                c.DrawButtonBadge(dx, by, items[i].badge, s, 0xFF24242D, 0xFFFFFFFF, 0xFF3E3E4B);
-                ModernText(c, dx + bw + 5 * s, by + (bh - dockFontH) / 2, trLabel, dockFontH, 0xFFDCDCE4, true);
-                dx += widths[i] + itemGap;
-            }
-        }
-        else
-        {
-            const std::string fallbackHint = "A: " + ToNiceTitle(UiLang::Tr("PLAY"))
-                + "   Y: " + ToNiceTitle(UiLang::Tr("SETTINGS"))
-                + "   X: " + ToNiceTitle(UiLang::Tr("RANDOM"))
-                + "   L / R: " + ToNiceTitle(UiLang::Tr("TABS"))
-                + "   +: " + ToNiceTitle(UiLang::Tr("QUIT"));
-            const std::string hint = !hintText.empty() ? ToNiceSentence(UiLang::Tr(hintText)) : fallbackHint;
-            int hintH = 13;
-            while (hintH > 9 && ModernTextWidth(hint, hintH) > c.w - 16 * s) --hintH;
-            ModernText(c, (c.w - ModernTextWidth(hint, hintH)) / 2, c.h - 13 * s, hint, hintH, th.hint);
-        }
     }
 }
 
@@ -2517,10 +2794,7 @@ struct SettingsPage
         const int ts = s; // full scale on handheld/console (3 at 720 lines, 4 at 1080)
         const int bandH = (c.h > c.w ? 43 : 22) * s;
         const uint32_t bgTop = (th.bg == 0xFF0D0D11) ? 0xFF131318 : th.bg;
-        c.FillGradV(0, 0, c.w, c.h, bgTop, 0xFF09090C, 0);
-        DrawDsMesh(c, s, th.frame);
-        if (th.background)
-            if (const uint32_t* bgPx = th.background->Fitted(c.w, c.h)) std::copy(bgPx, bgPx + (size_t)c.w * c.h, c.px.begin());
+        FillBackdropCached(c, s, bgTop, 0xFF09090C, th.frame, th.background);
         c.FillGradV(0, 0, c.w, bandH, 0xFF17171D, th.band, 0);
         c.Fill(0, bandH, c.w, th.bandLineH * s, th.bandLine);
         c.FillBlend(0, bandH + th.bandLineH * s, c.w, 2 * s, 0x33000000);
