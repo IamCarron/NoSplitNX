@@ -1628,6 +1628,7 @@ struct Settings
     int zoomLevel = 0;
     int battleZoom = 0;
     std::string battleLayout, gbaSlot;
+    static constexpr int kMaxClockShift = 9;
     int clockShift = 0;
     bool selectCombos = false;
     bool ffMusicFast = false;
@@ -1739,7 +1740,7 @@ struct Settings
             else if (k == "battle_zoom") battleZoom = std::clamp(atoi(v.c_str()), 0, 2);
             else if (k == "battle_layout") battleLayout = v;
             else if (k == "gba_slot") gbaSlot = v;
-            else if (k == "clock_shift") clockShift = std::clamp(atoi(v.c_str()), 0, kClockShiftCount - 1);
+            else if (k == "clock_shift") clockShift = std::clamp(atoi(v.c_str()), 0, kMaxClockShift);
             else if (k == "select_combos") selectCombos = v == "1";
             else if (k == "ff_music_fast") ffMusicFast = v == "1";
             else if (k == "hm_anywhere") hmAnywhere = v == "1";

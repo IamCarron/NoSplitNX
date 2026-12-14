@@ -387,14 +387,18 @@ int main()
         }
     }
 
-    // DsZoom camera: steps, eases out on overworld, looks around and snaps back on close.
+    // DsZoom camera: 7 steps (1.0x, 1.1x..1.5x, 2.0x), maxLevel cap, eases out on overworld, looks around and snaps back on close.
     {
         DsZoom z;
-        assert(z.Cycle() == 1 && z.Factor(1) == 1.5f);
+        assert(z.Cycle() == 1 && z.Factor(1) == 1.1f);
+        for (int s = 2; s <= 5; s++) assert(z.Cycle() == s);
+        assert(z.Factor(5) == 1.5f);
         for (int i = 0; i < 60; i++) z.Update(false, 0.8f, -0.5f, false, 1.0f / 60);
         assert(z.zoom > 1.35f && z.lookX > 0.1f && z.lookY > 0.05f);
         for (int i = 0; i < 60; i++) z.Update(true, 0.0f, 0.0f, false, 1.0f / 60);
         assert(std::fabs(z.zoom - 1.0f) < 0.01f && std::fabs(z.lookX) < 0.01f && std::fabs(z.lookY) < 0.01f);
+        z.maxLevel = 5;
+        assert(z.Cycle() == 0);
     }
 
     // Unified STRIP (authentic BW1 + B2W2 commands, PartyRows Poke Balls, hexagonal moves + Shift/Back, and mutual AdaptGen5BattlePrompt co-sizing).

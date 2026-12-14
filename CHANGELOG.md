@@ -3,17 +3,14 @@
 
 ## Unreleased
 
-- Organise all Nintendo Switch runtime files neatly inside `/switch/nosplitnx/` (`roms`, `saves`, `states`, `backups`, `cheats`, `icons`, `config` and `logs`), with automatic backwards-compatible migration of legacy saves, states, backups, cheats, icons and settings at launch.
-- Scan 1-level subfolders inside `roms/` (such as `roms/NDS/` and `roms/Hacks/`) for both DS and GB/GBC/GBA games, and automatically unpack `.nds`, `.gba`, `.gb` and `.gbc` ROMs from `.zip` archives once.
-- Add **Screen Layout**, **Large Screen** and **Battle Layout** options on Nintendo Switch so you can use split/stacked layouts or automatically switch layouts during battles while keeping widescreen everywhere else.
-- Recognise Boundless Black 2 v1.0 and v1.0.9 without editing the ROM header, with separate saves and the correct 1 MB flash memory, plus Gen 4/5 visual fixes (Pokéstar Studios, Gen 5 overworld/dialogue edge fixes, and wide GBA ROM hack improvements).
-- Preserve larger flash saves and allow Pokémon ROM hacks to grow beyond the original game's save capacity.
-- Fix missing pieces of the professor and Minccino in the Boundless Black 2 introduction on Switch.
-- On Switch, temporarily pause extra 3D frames when sustained slowdown is detected, then retry after normal speed recovers.
-- Keep Boundless away from incompatible retail Companion data; its Companion, HUD and associated helpers await separate support.
-- Add **Fast Forward Music** (`Steady` vs `Sped Up`) for both DS and GBA/GBC games, persistent DS overworld zoom, Gen 5 **Battle Zoom**, **Game Clock** shifts, **GBA Slot 2** (Pal Park / dual-slot encounters), **Memory Link** for Black 2 and White 2, **SELECT + L / R** state shortcuts, **Undo Last Load**, **Retry Last Battle** and **Undo Turn**.
-- Add optional OFF-by-default gameplay modifiers in **Gameplay** (**HMs Without Teaching**, **Exp All**, **Perfect IVs** and **No EVs** on DS; **No HMs**, **Exp Share** and **Level Cap** on GBA), automatically pausing RetroAchievements whenever active.
-- Prevent fast-forward and background threads from crashing Switch (`ThreadRelease`) and ensure the updater checks version numbers when releases carry no build timestamp.
+
+## v1.3.0-beta.8 — FullDex 1.9.2 Sync, Switch Folder Layout, QoL & Visual/Audio Upgrades
+
+- **Clean Switch folder hierarchy & ZIP ROM scanning**: organise Switch runtime files neatly inside `/switch/nosplitnx/` (`roms`, `saves`, `states`, `backups`, `cheats`, `icons`, `config` and `logs`) with automatic migration of legacy saves, states, backups, cheats, icons and settings at launch; scan 1-level subfolders inside `roms/` and unpack `.nds`/`.gba`/`.gb`/`.gbc` ROMs from `.zip` archives once.
+- **Screen Layout, Large Screen & Battle Layout on Switch**: use merged, split or stacked layouts or automatically switch layouts during battles while keeping widescreen everywhere else, plus persistent DS overworld zoom (`1.1x–1.5x, 2x`) and Gen 5 **Battle Zoom**.
+- **Fast Forward Music, Audio & Switch stability**: add **Fast Forward Music** (`Steady` vs `Sped Up`), **Music Through Jingles**, **Game Clock** shifts, **Speed Up Waits**, `ThreadRelease` background thread safety on Switch, dynamic 3D interpolation backoff under sustained slowdown, and updated updater version checks.
+- **DS/GBA QoL, Memory Link, Slot 2 & ROM hacks**: add **GBA Slot 2** (Pal Park / dual-slot encounters), **Memory Link** for Black 2 / White 2, **SELECT + L / R** state shortcuts, **Undo Last Load**, **Retry Last Battle**, **Undo Turn**, and OFF-by-default gameplay modifiers (**HMs Without Teaching / No HMs**, **Exp All / Exp Share**, **Perfect IVs**, **No EVs**, **Level Cap**).
+- **Boundless Black 2, Gen 4/5 & GBA visual/save fixes**: recognise Boundless Black 2 v1.0 / v1.0.9 cleanly with isolated 1 MB flash saves and growable ROM-hack flash saves, fix Pokéstar Studios / Gen 5 / Boundless intro visuals and crisp overlay invalidation (`gpucompose.h`), add Monomyth 1.0 widescreen support, and complete 7-language UI translations.
 
 ## v1.3.0-beta.7 — Switch-First Cleanup, Standalone Companion & GBA Fast Forward
 

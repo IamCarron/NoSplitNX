@@ -172,7 +172,7 @@ public:
                     cached.hasBlend = true;
                 }
                 DrawPiece(tex, dst, el, sharp ? slotIndex : -1, true, true, sig);
-                if (sharp && !el.whiteBoxText) DrawCrisp(el, src, dst, slotIndex, keyed, true, true, sig);
+                if (sharp && !el.whiteBoxText) DrawCrisp(el, src, dst, slotIndex, keyed, true, !plain, sig);
                 continue;
             }
             cached.hasSig = false;
@@ -314,7 +314,7 @@ public:
             (overWorld ? UnderWorldMs : UploadMs) += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tu).count();
             Uploads++;
             DrawPiece(tex, dst, el, sharp ? slotIndex : -1, false, cached.hasSig, sig);
-            if (sharp && !el.whiteBoxText) DrawCrisp(el, src, dst, slotIndex, keyed, false, cached.hasSig, sig);
+            if (sharp && !el.whiteBoxText) DrawCrisp(el, src, dst, slotIndex, keyed, false, cached.hasSig && !plain, sig);
         }
         if (!useWide && scene.edgeFill && !scene.items.empty() && scene.items[0].screen >= 0 && scene.items[0].screen < 2 && screens[scene.items[0].screen].pixels)
         {
