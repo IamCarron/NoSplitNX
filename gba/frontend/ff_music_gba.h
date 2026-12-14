@@ -35,7 +35,7 @@
 #include "pokedaisy/pk_call_lite.h"
 #if defined(__SWITCH__)
 #include <switch.h>
-#elif defined(__linux__) || defined(__ANDROID__)
+#elif defined(__linux__)
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -580,7 +580,7 @@ private:
 #if defined(__SWITCH__)
         svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1u << 1);
         svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3F);
-#elif defined(__linux__) || defined(__ANDROID__)
+#elif defined(__linux__)
         setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 15);
 #endif
     }

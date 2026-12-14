@@ -4,6 +4,13 @@
 ## Unreleased
 
 
+## v1.3.0-beta.9 — Switch Linker Fix, Dark Companion Palette & Credits Update
+
+- **Switch GBA Slot 2 linker fix (`Host::GbaSaveDirty`)**: implemented `Host::GbaSaveDirty` in `frontend/main.cpp` so Nintendo Switch (`ssrecomp.elf`) links cleanly and flushes GBA Slot 2 saves when modified by DS games.
+- **Dark crimson/charcoal Companion default & localized Repel wear-off reminder**: matched PokeDaisy Companion's default palette (`darkMode`, `CHERRY` crimson/charcoal) to NoSplitNX's UI across DS and GBA, and added a localized `"REPEL WORE OFF"` overworld toast on both DS and GBA/GBC when active Repel expires.
+- **Updated README credits & cleaned residual mentions**: credited **Zannael** (Boundless Black 2 & Switch stability) and **Tripp Lyons** (`PR #320` HG/SS transitions), updated the FullDex link to `mamesj/fulldex`, and removed residual `Walkthrough Guide` references.
+
+
 ## v1.3.0-beta.8 — FullDex 1.9.2 Sync, Switch Folder Layout, QoL & Visual/Audio Upgrades
 
 - **Clean Switch folder hierarchy & ZIP ROM scanning**: organise Switch runtime files neatly inside `/switch/nosplitnx/` (`roms`, `saves`, `states`, `backups`, `cheats`, `icons`, `config` and `logs`) with automatic migration of legacy saves, states, backups, cheats, icons and settings at launch; scan 1-level subfolders inside `roms/` and unpack `.nds`/`.gba`/`.gb`/`.gbc` ROMs from `.zip` archives once.

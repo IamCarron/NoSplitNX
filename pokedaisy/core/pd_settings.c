@@ -44,10 +44,10 @@ void pd_settings_defaults(struct pd_settings* s) {
     s->gameVolume = 100;
     s->gameMuted = false;
     s->autoRun = false;
-    s->darkMode = false;
+    s->darkMode = true;
     s->ffNormal = false;
     s->cheats = false;
-    s->theme = 8; // POKéDAISY
+    s->theme = 20; // CHERRY (crimson/charcoal dark palette matching NoSplitNX)
     s->libraryGrid = false;
     s->libraryRecent = false;
     s->language = PD_LANG_AUTO;

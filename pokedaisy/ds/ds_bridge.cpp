@@ -163,6 +163,7 @@ struct Bridge::Impl
 
     int tickCounter = 0;
     int repelFull = 0;
+    int prevRepelSteps = -1;
     uint32_t hudHash = 0;
     hud_hits hudHits{};
 
@@ -556,6 +557,7 @@ void Bridge::OnReset()
     impl->drawnBattle = DsBattleView{};
     impl->battleName.clear();
     impl->hudHash = 0;
+    impl->prevRepelSteps = -1;
     pk_nds_field_reset_wild();
 }
 
@@ -625,8 +627,6 @@ void Bridge::CloseMenus()
 
 void Bridge::Tick(uint8_t* mainRam, size_t mainRamSize, bool inBattle, bool inMenuOrFade, const HostActions& actions)
 {
-    (void)inMenuOrFade;
-    (void)actions;
     if (!impl || !impl->loaded || !mainRam || mainRamSize < 0x400000u) return;
 
     if (impl->fieldGame && impl->wildOff)
@@ -645,6 +645,12 @@ void Bridge::Tick(uint8_t* mainRam, size_t mainRamSize, bool inBattle, bool inMe
     {
         impl->tickCounter = 0;
         impl->Refresh(mainRam, mainRamSize, inBattle);
+        if (impl->snapshot.valid && !inBattle && !inMenuOrFade)
+        {
+            if (impl->prevRepelSteps > 0 && impl->snapshot.repelSteps == 0 && actions.toast)
+                actions.toast(pd_tr("REPEL WORE OFF"));
+            impl->prevRepelSteps = impl->snapshot.repelSteps;
+        }
     }
 }
 

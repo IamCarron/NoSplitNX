@@ -2,7 +2,7 @@
 
 **Every DS, GBA and GB/GBC Pokémon game in one Nintendo Switch homebrew: one screen, widescreen, 60 fps at 720p, with a built-in PokeDaisy Companion, Field HUD, Quick Menu and Rewind.** No more squinting at two stacked DS screens.
 
-NoSplitNX is a Switch-only program with a console-style game list, a built-in DS core and a built-in GB/GBC/GBA player. It handles clean games, regional versions and ROM hacks, and has HOME Menu icons, cover downloads, cheats, RetroAchievements and a live PokeDaisy Companion (Pokédex, Party, Bag, World Map and Walkthrough Guide). You bring your own ROMs; the download contains no game code or assets.
+NoSplitNX is a Switch-only program with a console-style game list, a built-in DS core and a built-in GB/GBC/GBA player. It handles clean games, regional versions and ROM hacks, and has HOME Menu icons, cover downloads, cheats, RetroAchievements and a live PokeDaisy Companion (Pokédex, Party, Bag and World Map). You bring your own ROMs; the download contains no game code or assets.
 
 | Download | Install |
 |---|---|
@@ -132,7 +132,7 @@ Every button can be remapped under **Controls → Keys and Buttons**. In GBA gam
 
 - **60 FPS (DS):** adds intermediate 3D frames. On Switch, sustained slowdown temporarily pauses those extra frames; they are tried again after normal speed recovers. The FPS counter measures display output, including repeated frames.
 - **Screen Layout & Battle Layout:** widescreen merged view is the default, or switch to split, side-by-side, stacked or single-screen layouts — including a dedicated **Battle Layout** during battles — from **Settings → Graphics** or the game list settings.
-- **Overworld zoom & Battle Zoom:** DS zoom steps of 1×, 1.5× and 2× (saved between launches) with panning via the Right Stick and **Auto Zoom In** for dialogue and menus, plus **Battle Zoom** (`1.25×` / `1.5×`) in Gen 5 games.
+- **Overworld zoom & Battle Zoom:** DS zoom steps of 1×, 1.1×–1.5× and 2× (saved between launches) with panning via the Right Stick and **Auto Zoom In** for dialogue and menus, plus **Battle Zoom** (`1.25×` / `1.5×`) in Gen 5 games.
 - **Battle button styles:** choose between **Modern** (live PokeDaisy Battle Strip, default) and **Strip / Standard** (authentic DS touch-screen plates). HG-Engine's Mega Evolution button is supported in HeartGold and SoulSilver hacks.
 - **Fast forward & Fast Forward Music:** hold or toggle **ZR** (when enabled in Graphics on Switch); choose **Steady** music (keeps music at normal speed and pitch) or **Sped Up** in **Settings → Sound** for both DS and GBA/GBC games.
 - **Save states, Undo & Retry Battle:** quick save/load slots (`SELECT + L / R` when **Select Shortcuts** is on in Controls), **Undo Last Load**, **Retry Last Battle** and **Undo Turn**.
@@ -265,13 +265,14 @@ Developers: see [AGENTS.md](AGENTS.md) for the code layout, building and testing
 
 ## Credits and licence
 
-NoSplitNX started as a Switch fork of [mamesj/pokemon-fulldex](https://github.com/mamesj/pokemon-fulldex) and still uses its work. Thanks to:
+NoSplitNX started as a Switch fork of [mamesj/fulldex](https://github.com/mamesj/fulldex) and still uses its work. Thanks to:
 
-- [mamesj/pokemon-fulldex](https://github.com/mamesj/pokemon-fulldex): the multi-game base, regional mappings and layouts.
+- [mamesj/fulldex](https://github.com/mamesj/fulldex) (including **Tripp Lyons**, `PR #320` for smooth HeartGold/SoulSilver widescreen transitions, and all upstream contributors): the multi-game base, regional mappings, QoL features and layouts.
+- **Zannael**: initial [Pokémon Boundless Black 2](docs/boundless-compatibility.md) compatibility (v1.0 & v1.0.9), larger Flash save preservation & expansion for ROM hacks, Switch compositor overlay fixes and adaptive 3D interpolation backoff.
 - [ClickingMaster/ssrecomp](https://github.com/ClickingMaster/ssrecomp): the original single-screen SoulSilver project.
 - [melonDS](https://melonds.kuribo64.net): DS emulation.
 - [mGBA](https://mgba.io) and Pokémon GBA Widescreen: GBA emulation and widescreen patches.
-- [PokeDaisy](https://github.com/lidor30/pokedaisy) by Lidor Itzhari (`Based on PokeDaisy by Lidor Itzhari - https://github.com/lidor30/pokedaisy`, `GPL-3.0`): dynamic GBA and GB/GBC widescreen rebuild (`WIDE`), Rewind, Free Flight, Field HUD, Quick Menu and the live Pokédex / Party / Bag / World Map / Guide Companion across GB, GBC, GBA and DS.
+- [PokeDaisy](https://github.com/lidor30/pokedaisy) by Lidor Itzhari (`Based on PokeDaisy by Lidor Itzhari - https://github.com/lidor30/pokedaisy`, `GPL-3.0`): dynamic GBA and GB/GBC widescreen rebuild (`WIDE`), Rewind, Free Flight, Field HUD, Quick Menu, Boundless Black 2 build signatures (`d006d66`) and the live Pokédex / Party / Bag / World Map Companion across GB, GBC, GBA and DS.
 - [sphaira](https://github.com/ITotalJustice/sphaira): HOME Menu forwarder generation.
 - DeadSkullzJr and libretro-database: cheat databases. Libretro Thumbnails and SteamGridDB: cover art.
 

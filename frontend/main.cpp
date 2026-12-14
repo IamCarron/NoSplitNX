@@ -240,6 +240,11 @@ void SaveDirty(const uint8_t* data, uint32_t len)
     SaveIsDirty = true;
     SaveWrites++;
 }
+
+void GbaSaveDirty(const uint8_t* data, uint32_t len, void* userdata)
+{
+    if (userdata == GbaSlot::Marker()) GbaSlot::Changed(data, len);
+}
 }
 
 enum

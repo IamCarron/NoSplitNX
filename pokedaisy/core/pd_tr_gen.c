@@ -2,7 +2,7 @@
 // hand: change those and run `make -C 3ds tables`. The keys the 3DS / Linux code uses, in strcmp order (pd_tr.h).
 #include "pd_tr.h"
 
-const struct pd_tr_entry pd_tr_table[753] = {
+const struct pd_tr_entry pd_tr_table[754] = {
     { "  HACK", { "  HACK", NULL, NULL, NULL, NULL, NULL, NULL } },
     { "  NONE", { "  NONE", "  AUCUN", "  KEINS", "  NESSUNO", "  NINGUNO", "  NENHUM", "  NENHUM" } },
     { "  SHINY", { "  SHINY", "  CHROMATIQUE", "  SCHILLERND", "  CROMATICO", "  VARIOCOLOR", "  BRILHANTE", "  BRILHANTE" } },
@@ -508,6 +508,7 @@ const struct pd_tr_entry pd_tr_table[753] = {
     { "REPEL ALREADY ACTIVE", { "REPEL ALREADY ACTIVE", "REPOUSSE DÉJÀ ACTIF", "SCHUTZ BEREITS AKTIV", "REPELLENTE GIÀ ATTIVO", "REPELENTE YA ACTIVO", "REPELENTE JÁ ATIVO", "REPELENTE JÁ ATIVO" } },
     { "REPEL NOT AVAILABLE HERE", { "REPEL NOT AVAILABLE HERE", "REPOUSSE INDISPONIBLE ICI", "SCHUTZ HIER NICHT VERFÜGBAR", "REPELLENTE NON DISPONIBILE QUI", "REPELENTE NO DISPONIBLE AQUÍ", "REPELENTE INDISPONÍVEL AQUI", "REPELENTE INDISPONÍVEL AQUI" } },
     { "REPEL STEPS", { "REPEL STEPS", "PAS DE REPOUSSE", "SCHUTZ-SCHRITTE", "PASSI REPELLENTE", "PASOS DE REPELENTE", "PASSOS DE REPELENTE", "PASSOS DE REPELENTE" } },
+    { "REPEL WORE OFF", { "REPEL WORE OFF", "LE REPOUSSE N'AGIT PLUS", "SCHUTZ VERBRAUCHT", "REPELLENTE ESAURITO", "EL REPELENTE SE AGOTÓ", "REPELENTE ACABOU", "REPELENTE ACABOU" } },
     { "RESERVE", { "RESERVE", "RÉSERVE", NULL, "RISERVA", "RESERVA", "RESERVA", "RESERVA" } },
     { "RESET", { "RESET", "RÉINIT.", "ZURÜCKSETZEN", "RIPRISTINA", "RESTABLECER", "REDEFINIR", "REPOR" } },
     { "RESET SETTINGS", { "RESET SETTINGS", "RÉINITIALISER", "EINSTELLUNGEN ZURÜCKSETZEN", "RIPRISTINA IMPOSTAZIONI", "RESTABLECER AJUSTES", "REDEFINIR AJUSTES", "REPOR DEFINIÇÕES" } },
@@ -757,4 +758,4 @@ const struct pd_tr_entry pd_tr_table[753] = {
     { "the game.", { "the game.", "dans le jeu.", "im Spiel ab.", "nel gioco.", "en el juego.", "no jogo.", "no jogo." } },
     { "x%d  (a stack holds %d)", { "x%d  (a stack holds %d)", "x%d  (une pile en contient %d)", "x%d  (ein Stapel fasst %d)", "x%d  (una pila ne tiene %d)", "x%d  (un montón lleva %d)", "x%d  (uma pilha tem %d)", "x%d  (uma pilha tem %d)" } },
 };
-const int pd_tr_table_count = 753;
+const int pd_tr_table_count = 754;

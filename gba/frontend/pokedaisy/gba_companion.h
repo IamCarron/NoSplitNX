@@ -227,6 +227,8 @@ public:
         snapTick = 0;
         hudDrawnKey = 0;
         repelFull = 0;
+        prevRepelSteps = -1;
+        lastRepelSteps = 0;
         wildWasOff = false;
         pdDir = dataDir + "/pokedaisy";
         pd_mkdir(pdDir.c_str());
@@ -344,6 +346,8 @@ public:
         flyAsk = flyStage = scenicAsk = 0;
         job = JOB_NONE;
         hudDrawnKey = 0;
+        prevRepelSteps = -1;
+        lastRepelSteps = 0;
         if (active && core)
         {
             if (freeFlight)
@@ -501,6 +505,11 @@ public:
             snapTick = 0;
             pd_snapshot_read(&snap, &game, ReadMemory, core);
             lastRepelSteps = (!isGb && game.cfg) ? repel_steps(core, game.cfg) : 0;
+            if (!isGb && itemsOk && snap.valid && !snap.inBattle && !busy)
+            {
+                if (prevRepelSteps > 0 && lastRepelSteps == 0) Say("REPEL WORE OFF", actions);
+                prevRepelSteps = lastRepelSteps;
+            }
             if (!isGb && freeFlight && pk_call_safe(core))
                 pd_flight_area_sync(core, settings.flightAnywhere, false);
         }
@@ -967,6 +976,7 @@ private:
     int snapTick = 0;
     int repelFull = 0;
     int lastRepelSteps = 0;
+    int prevRepelSteps = -1;
 
     const struct pd_config* flyCfg = nullptr;
     const uint32_t* flightWords = nullptr;
