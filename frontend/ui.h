@@ -1278,12 +1278,12 @@ struct Menu
         };
 
         std::vector<std::string> noteLines;
-        const int noteFontH = std::max(14, 7 * scale);
+        const int noteFontH = std::max(16, 8 * scale);
         if (!note.empty())
             noteLines = wrapModern(ToNiceSentence(UiLang::Tr(note)), noteFontH, boxW - 24 * scale, 4);
         const int noteCardH = noteLines.empty() ? 0 : (int)noteLines.size() * (noteFontH + 3 * scale) + 10 * scale;
 
-        const int hintFontH = std::max(13, 8 * scale);
+        const int hintFontH = std::max(15, 8 * scale + 1);
         const std::string niceHint = ToNiceSentence(UiLang::Tr(hint));
         struct HintBadge { std::string key, label; };
         std::vector<HintBadge> badges;

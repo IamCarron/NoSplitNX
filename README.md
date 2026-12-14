@@ -155,7 +155,7 @@ NoSplitNX pairs the [melonDS](https://melonds.kuribo64.net) DS JIT core with a c
 NoSplitNX builds upon the open-source Pokémon emulation ecosystem:
 
 - [mamesj/fulldex](https://github.com/mamesj/fulldex) (**Tripp Lyons**, `PR #320` HG/SS transitions, and upstream contributors): multi-game Switch foundation, layouts, regional mappings and QoL base.
-- **Zannael**: initial [Pokémon Boundless Black 2](docs/boundless-compatibility.md) compatibility (v1.0 & v1.0.9), growable 1 MB Flash saves for ROM hacks, Switch compositor overlay fixes and adaptive 3D interpolation backoff.
+- **[@Zannael](https://github.com/Zannael)**: initial [Pokémon Boundless Black 2](docs/boundless-compatibility.md) compatibility (v1.0 & v1.0.9), growable 1 MB Flash saves for ROM hacks, Switch compositor overlay fixes and adaptive 3D interpolation backoff.
 - [ClickingMaster/ssrecomp](https://github.com/ClickingMaster/ssrecomp): original single-screen SoulSilver recompiler project.
 - [PokeDaisy](https://github.com/lidor30/pokedaisy) by Lidor Itzhari (`Based on PokeDaisy by Lidor Itzhari - https://github.com/lidor30/pokedaisy`, `GPL-3.0`): dynamic GBA/GBC `WIDE` widescreen rebuild, Rewind, Field HUD, Quick Menu, Boundless Black 2 build signatures (`d006d66`) and the live Companion across GB, GBC, GBA and DS.
 - [melonDS](https://melonds.kuribo64.net) & [mGBA](https://mgba.io) / Pokémon GBA Widescreen: DS and GBA/GBC emulation cores.

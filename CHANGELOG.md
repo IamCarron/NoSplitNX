@@ -4,6 +4,36 @@
 ## Unreleased
 
 
+## v1.3.0 — Poké-Modern Switch Overhaul, 60 FPS Launcher, Companion & Boundless Black 2
+
+The biggest update in **NoSplitNX** history: a ground-up Switch-first transformation introducing a 60 fps **Poké-Modern** interface, full **GB/GBC/GBA/DS** integration with **PokeDaisy**, major Switch performance & compositor fixes, and native **Boundless Black 2** support.
+
+### Poké-Modern Switch UI, 60 FPS Launcher & Switch Lite Zoom
+- **60 FPS cached Switch Launcher**: eliminated `/ 255` integer divisions in `Canvas::BlendPixel`, added fast span blending and `std::sqrt` span math, cached static backdrop, chrome, hero showcase banner (with live 9-band ROM audio visualiser) and up to 48 carousel cards, and staged framebuffer ARGB→RGBA conversion through L1 cache for burst copies.
+- **Switch Lite & handheld readability zoom**: enlarged launcher cards, hero titles/pills, tabs, Settings rows/descriptions, footer hints and status modals for effortless reading on smaller 5.5" Switch Lite screens.
+- **Floating Side-Drawer Pause Menu (`+`) & original branding**: translucent left-hand drawer that keeps your live 16:9 game visible with vector icons, animated switches, volume sliders, 7 colour themes, custom wallpapers and the original 16:9 fused-screen NoSplitNX mark across DS, GBA and GB/C.
+
+### Standalone PokeDaisy Companion, Field HUD, Quick Menu (`L3`) & GB/GBC
+- **GB / GBC Widescreen (`pk_wide_gb`) & Rewind**: added `.gb`/`.gbc` support (Red, Blue, Yellow, Gold, Silver, Crystal Legacy, Crystal Clear, Polished Crystal, etc.) with real widescreen rendering, dedicated `GB/C` tab, covers and ring-buffered **Rewind** (`SELECT + ZL`).
+- **Live Companion, 16:9 Field HUD & Battle Strip**: integrated Pokédex, Party, Bag and World Map across GB, GBC, GBA and 28 regional Gen 4/5 DS builds with a Poké-Modern dark crimson palette, minimalist Field HUD, localized **Battle Strip** (set as default `Modern` style) and automatic gating when ROM hacks lack valid region maps.
+- **Focused Quick Menu (`L3`) & 7-Language sync**: streamlined `L3` to owned key items and field actions (`Repel`, `Bike`, `Free Flight`, `Field HUD`, `Companion`), added a localized `"REPEL WORE OFF"` overworld toast, and synced 7 interface languages (`EN, ES, FR, DE, IT, JA, KO`) across Launcher, DS, GBA and Companion.
+
+### Boundless Black 2, GBA Fast Forward & Switch Core Improvements
+- **Pokémon Boundless Black 2 (`v1.0`, `v1.0.9` & `v1.1.0` EN/ES)**: native ARM9 signature recognition for original `IMWE` and adjusted `IREO` ROMs with isolated growable 1 MB flash saves and protected retail Companion gating.
+- **GBA Fast Forward & Switch audio**: eliminated GBA catch-up spirals on Switch via a `13.5 ms` frame budget and skipped hidden-frame overhead; added **Fast Forward Music** (`Steady` vs `Sped Up`) and **Music Through Jingles** across DS and GBA/GBC.
+- **Switch 2D compositor, stability & `/switch/nosplitnx/` layout**: fixed `DrawCrisp` 2D texture uploads on Switch GLES2, `GPU2D_Soft` line caching, adaptive 3D interpolation backoff, Switch background thread lifecycle, automated migration into clean `/switch/nosplitnx/` folders (`roms`, `saves`, `states`, `backups`, `cheats`, `icons`, `config`, `logs`), 1-level subfolders, `.zip` ROM auto-unpacking, and OTA **Stable / Beta** update channels.
+
+### Layouts, QoL Modifiers & Gameplay Upgrades
+- **Screen Layout & Battle Layout**: switch dynamically between **Merged**, **Hybrid**, **Side**, **Stacked**, **Top Only** and **Bottom Only** layouts (including automatic per-battle layout switching), persistent DS **Overworld Zoom** (`1.1×–1.5×`, `2×`) and Gen 5 **Battle Zoom**.
+- **QoL, Slot 2 & Memory Link**: added **GBA Slot 2** (Pal Park / dual-slot encounters), **Memory Link** for Black 2 / White 2, **SELECT + L/R** state shortcuts, **Undo Last Load**, **Retry Last Battle**, **Undo Turn**, **Game Clock** shifts, GBA **Day/Night** & **Following Pokémon**, and OFF-by-default gameplay modifiers (**No HMs / HMs Without Teaching**, **Exp All / Exp Share**, **Perfect IVs**, **No EVs**, **Level Cap**, **Shiny Odds**, **Reusable TMs**, **Instant Text**, **Run Indoors**).
+- **Widescreen patches & hack detection**: added widescreen support for *Emerald Imperium 1.3.1*, *Monomyth 1.0–1.2*, *Epsilon Emerald*, *R.O.W.E. v2.1.9.1* and GBA `.xdelta` hack sizing fixes, alongside HG/SS smooth widescreen transitions and `HG-Engine` Mega Evolution support.
+
+### Contributors & Special Thanks
+- **@Zannael** (`Zannael`): initial Pokémon Boundless Black 2 compatibility (`v1.0` & `v1.0.9`), growable 1 MB flash save persistence for ROM hacks, Switch compositor overlay fixes (`DrawCrisp` / empty overlay texture dimensions) and adaptive 3D interpolation backoff on Switch.
+- **@mamesj** ([mamesj/fulldex](https://github.com/mamesj/fulldex)) & **Tripp Lyons** (`PR #320` HG/SS widescreen transitions): multi-game Switch foundation, layouts, regional tables, GBA Gameplay options and QoL shortcuts.
+- **@lidor30** ([PokeDaisy](https://github.com/lidor30/pokedaisy) by Lidor Itzhari, `GPL-3.0`): dynamic GBA/GBC `WIDE` widescreen rebuild, Rewind, Field HUD, Quick Menu, Boundless Black 2 v1.1.0 build signatures and the live Companion across GB, GBC, GBA and DS.
+
+
 ## v1.3.0-beta.10 — Boundless Black 2 v1.1.0 & 60 FPS Switch Launcher
 
 - **Boundless Black 2 v1.1.0 (EN & ES) support**: registered the v1.1.0 ARM9 signature (`CRC32 0x33D61749`, offset `0x1D176000`) in `common/rom_identity.h` so both English and Spanish v1.1.0 builds launch cleanly with isolated 1 MB flash saves.

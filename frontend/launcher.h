@@ -1231,7 +1231,7 @@ inline void DrawRoundedCoverArt(Canvas& c, int artX, int artY, int artW, int art
 
 inline void DrawDsiTopBannerEqualizer(Canvas& c, int x, int y, int w, int h, int s, uint32_t platAccent, float t, const float* musicBands = nullptr)
 {
-    const int rightPanelW = 78 * s;
+    const int rightPanelW = 86 * s;
     const int rpx = x + w - rightPanelW - 4 * s;
     const int rpy = y + 4 * s;
     const int rph = h - 8 * s;
@@ -1292,9 +1292,9 @@ inline void DrawDsiTopBannerImpl(Canvas& c, int x, int y, int w, int h, const Ga
             c.OutlineRound(artX, artY, artW, artSz, mRad, 1, (platAccent & 0x00FFFFFFu) | 0x66000000u);
         }
 
-        // Center: Eyebrow ("NINTENDO DS · NTR-IPKE"), Bold Game Title, and 2 Borderless Frosted Pills
+        // Center: Eyebrow ("DS · NTR-IPKE"), Bold Game Title, and 2 Borderless Frosted Pills
         const int contentX = artX + artW + 8 * s;
-        const int rightPanelW = 78 * s;
+        const int rightPanelW = 86 * s;
         const int rpx = x + w - rightPanelW - 4 * s;
         const int maxTextW = std::max(40, rpx - contentX - 10 * s);
 
@@ -1303,14 +1303,14 @@ inline void DrawDsiTopBannerImpl(Canvas& c, int x, int y, int w, int h, const Ga
         for (char& ch : serial) ch = (char)toupper((unsigned char)ch);
         const std::string subName = isGba ? "GBA" : isGb ? "GB / GBC" : "DS";
         const std::string subHeader = g.code.empty() ? subName : (subName + "  ·  " + serial);
-        const int subFontH = std::max(13, 4 * s + 2);
+        const int subFontH = std::max(16, 6 * s);
 
         std::string title = TitleCase(g.name);
-        int titleH = std::max(26, 12 * s);
-        while (titleH > 18 && ModernTextWidth(title, titleH) > maxTextW) --titleH;
+        int titleH = std::max(28, 13 * s);
+        while (titleH > 20 && ModernTextWidth(title, titleH) > maxTextW) --titleH;
 
-        const int pillH = 11 * s;
-        const int metaFontH = std::max(14, 5 * s);
+        const int pillH = 12 * s;
+        const int metaFontH = std::max(16, 6 * s);
         const int totalTextH = subFontH + 2 * s + titleH + 4 * s + pillH;
         const int startY = y + (h - totalTextH) / 2;
 
@@ -1357,18 +1357,18 @@ inline void DrawDsiTopBannerImpl(Canvas& c, int x, int y, int w, int h, const Ga
             char countBuf[32];
             snprintf(countBuf, sizeof(countBuf), "%02d / %02d", gameIdx + 1, totalGames);
             const std::string countStr = countBuf;
-            const int countFontH = std::max(13, 4 * s + 2);
+            const int countFontH = std::max(15, 5 * s + 2);
             const int cw = ModernTextWidth(countStr, countFontH);
             ModernText(c, rpx + (rightPanelW - cw) / 2, rpy + 2 * s, countStr, countFontH, 0xFF9898A4, true);
         }
 
-        // Gradient Launch CTA Pill ("A  Jugar")
+        // Gradient Launch CTA Pill ("A  Play")
         const std::string playText = ToNiceTitle(UiLang::Tr("PLAY"));
-        const int playFontH = std::max(16, 5 * s + 2);
+        const int playFontH = std::max(18, 6 * s + 2);
         const int badgeW = c.ButtonBadgeWidth("A", s);
         const int playTextW = ModernTextWidth(playText, playFontH);
-        const int playH = 13 * s;
-        const int playW = std::min(rightPanelW - 4 * s, badgeW + 4 * s + playTextW + 12 * s);
+        const int playH = 14 * s;
+        const int playW = std::min(rightPanelW - 4 * s, badgeW + 4 * s + playTextW + 14 * s);
         const int playX = rpx + (rightPanelW - playW) / 2;
         const int playY = rpy + rph - playH - 2 * s;
         const int playRad = std::max(3, 3 * s);
@@ -1423,8 +1423,8 @@ inline void DrawCartridgeCase(Canvas& c, int x, int y, int tileW, int tileH, int
     const char* badge = isGba ? "GBA" : platform == GB ? "GB/C" : "NDS";
     const uint32_t badgeBg = isGba ? 0x882A243Au : platform == GB ? 0x88193227u : 0x881A1A22u;
     const uint32_t badgeCol = isGba ? 0xFFE4DDFCu : 0xFFEAEAF2u;
-    const int badgeH = 11 * s;
-    const int badgeFontH = std::max(13, 5 * s);
+    const int badgeH = 12 * s;
+    const int badgeFontH = std::max(14, 5 * s + 1);
     const int badgeW = ModernTextWidth(badge, badgeFontH) + 8 * s;
     const int bx = x + 5 * s, by = y + 5 * s;
     c.FillRound(bx, by, badgeW, badgeH, 3 * s, badgeBg);
@@ -1443,7 +1443,7 @@ inline void DrawCartridgeCase(Canvas& c, int x, int y, int tileW, int tileH, int
     }
 
     // Physical Cartridge Silhouette sized cleanly between the badge row and smooth gradient footer
-    const int footerH = 26 * s;
+    const int footerH = 28 * s;
     const int topClearY = by + badgeH + 3 * s;
     const int availCartW = std::max(40 * s, tileW - 14 * s);
     const int availCartH = std::max(40 * s, (y + tileH - footerH - 3 * s) - topClearY);
@@ -1473,8 +1473,8 @@ inline void DrawCartridgeCase(Canvas& c, int x, int y, int tileW, int tileH, int
     }
 
     std::string cardTitle = ShortCardTitle(name);
-    int nameFontH = std::max(18, (tileW >= 300 ? 9 : 8) * s);
-    while (nameFontH > std::max(13, 5 * s) && ModernTextWidth(cardTitle, nameFontH) > tileW - 10 * s)
+    int nameFontH = std::max(20, (tileW >= 270 ? 9 : 8) * s);
+    while (nameFontH > std::max(14, 5 * s) && ModernTextWidth(cardTitle, nameFontH) > tileW - 10 * s)
         --nameFontH;
     if (ModernTextWidth(cardTitle, nameFontH) > tileW - 10 * s)
     {
@@ -1491,7 +1491,7 @@ inline void DrawCartridgeCase(Canvas& c, int x, int y, int tileW, int tileH, int
     std::string serial = (platform == GB ? "CGB-" : isGba ? "AGB-" : "NTR-") +
                          (isGba && code.rfind("GBA-", 0) == 0 ? code.substr(4) : code);
     for (char& ch : serial) ch = (char)toupper((unsigned char)ch);
-    const int serH = std::max(12, 4 * s + 1);
+    const int serH = std::max(14, 5 * s);
     if (ModernTextWidth(serial, serH) > tileW - 10 * s)
     {
         while (serial.size() > 6 && ModernTextWidth(serial + "...", serH) > tileW - 10 * s)
@@ -1529,7 +1529,7 @@ inline int HeaderHeight(const Canvas& c, int s)
 }
 inline int TabStep(const Canvas& c, int s)
 {
-    return InlineHeaderTabs(c) ? std::max(36 * s, 96) : (22 * 6 * s / 3);
+    return InlineHeaderTabs(c) ? std::max(35 * s, 100) : (22 * 6 * s / 3);
 }
 inline Grid Layout(const Canvas& c)
 {
@@ -1543,21 +1543,21 @@ inline Grid Layout(const Canvas& c)
     if (InlineHeaderTabs(c))
     {
         g.tabsY = 3 * g.s;
-        g.tabsH = 12 * g.s;
-        g.bannerY = g.bandH + 6 * g.s;
-        g.bannerH = 46 * g.s;
+        g.tabsH = 13 * g.s;
+        g.bannerY = g.bandH + 5 * g.s;
+        g.bannerH = 50 * g.s;
     }
     else
     {
         g.tabsY = g.bandH + 2 * g.s;
-        g.tabsH = 15 * g.s;
+        g.tabsH = 16 * g.s;
         g.bannerY = g.tabsY + g.tabsH + 3 * g.s;
-        g.bannerH = 44 * g.s;
+        g.bannerH = 48 * g.s;
     }
     g.dockH = 20 * g.s;
     g.bottom = c.h - g.dockH;
-    g.tile = 84 * g.s;
-    g.tileH = 100 * g.s;
+    g.tile = 92 * g.s;
+    g.tileH = 108 * g.s;
     const int stageTop = g.bannerY + g.bannerH + 3 * g.s;
     const int stageH = g.bottom - stageTop - g.labelH;
     g.carouselY = stageTop + std::max(0, (stageH - g.tileH) / 2);
@@ -1612,20 +1612,20 @@ inline View MakeView(const Canvas& c, const std::vector<Game>& games, int tab)
     if (n <= 3)
     {
         g.colGap = 12 * s; // 36px at 720p
-        g.tile = std::min(116 * s, (availW - (n - 1) * g.colGap) / std::max(1, n)); // 348px at 720p
-        g.tileH = std::min(108 * s, availH);                                         // 324px at 720p
+        g.tile = std::min(120 * s, (availW - (n - 1) * g.colGap) / std::max(1, n));
+        g.tileH = std::min(112 * s, availH);
     }
     else if (n == 4)
     {
         g.colGap = 8 * s;  // 24px at 720p
-        g.tile = (availW - 3 * g.colGap) / 4;                                        // ~268px at 720p
-        g.tileH = std::min(104 * s, availH);                                         // 312px at 720p
+        g.tile = (availW - 3 * g.colGap) / 4;
+        g.tileH = std::min(110 * s, availH);
     }
     else
     {
         g.colGap = 8 * s;
-        g.tile = 84 * s;                                                             // 252px at 720p
-        g.tileH = std::min(100 * s, availH);                                         // 300px at 720p
+        g.tile = 92 * s;                                                             // 276px at 720p
+        g.tileH = std::min(108 * s, availH);                                         // 324px at 720p
     }
     g.carouselY = stageTop + std::max(0, (g.bottom - stageTop - g.labelH - g.tileH) / 2);
     g.top = g.carouselY;
@@ -1715,15 +1715,15 @@ inline bool SettingsPillRect(const Canvas& c, int& px, int& py, int& pw, int& ph
     if (c.w < 640) return false;
     const int bandH = g.bandH;
     const std::string label = "Y: " + ToNiceTitle(UiLang::Tr("SETTINGS"));
-    const int fontH = std::max(12, 5 * s - 1);
+    const int fontH = std::max(15, 6 * s);
     pw = ModernTextWidth(label, fontH) + 10 * s;
-    ph = 11 * s;
-    const int reservedRight = 68 * s;
+    ph = 12 * s;
+    const int reservedRight = 70 * s;
     px = c.w - reservedRight - pw - 10 * s;
     py = (bandH - ph) / 2;
     if (InlineHeaderTabs(c))
     {
-        const int segRight = c.w / 2 + (TABS * TabStep(c, s) + 8 * s) / 2 + 16 * s;
+        const int segRight = c.w / 2 + (TABS * TabStep(c, s) + 8 * s) / 2 + 12 * s;
         return px > segRight;
     }
     return px >= c.w / 2 - 40 * s;
@@ -1743,7 +1743,7 @@ inline bool TapInBannerPlay(const Canvas& c, int x, int y)
     if (g.bannerH <= 0) return false;
     const int s = g.s;
     const int bx = 24 * s, bw = c.w - 48 * s;
-    const int rightPanelW = 78 * s;
+    const int rightPanelW = 86 * s;
     const int rpx = bx + bw - rightPanelW - 4 * s;
     const int rpy = g.bannerY + 4 * s;
     const int rph = g.bannerH - 8 * s;
@@ -1767,8 +1767,8 @@ inline bool SettingsBackPillRect(const Canvas& c, int& px, int& py, int& pw, int
     const int s = std::max(1, std::min(c.w, c.h) / 240);
     const int bandH = (c.h > c.w ? 43 : 22) * s;
     const std::string label = "B: " + ToNiceTitle(UiLang::Tr("BACK"));
-    const int fontH = std::max(13, 5 * s);
-    pw = ModernTextWidth(label, fontH) + 10 * s;
+    const int fontH = std::max(15, 6 * s);
+    pw = ModernTextWidth(label, fontH) + 12 * s;
     ph = 12 * s;
     px = 27 * s;
     py = (bandH - ph) / 2;
@@ -1824,7 +1824,7 @@ inline void Draw(Canvas& c, const std::vector<Game>& games, int tab, int selecte
     const int segX = (c.w - segW) / 2;
     const int segY = grid.tabsY - s;
     const int segH = grid.tabsH + 2 * s;
-    const int dockH = 18 * s;
+    const int dockH = 19 * s;
     const uint64_t bgGen = th.background ? th.background->gen : 0;
     const size_t bgSize = th.background ? th.background->px.size() : 0;
     const uint64_t hintHash = note.empty() ? HashString64(hintText) : 0;
@@ -1859,7 +1859,7 @@ inline void Draw(Canvas& c, const std::vector<Game>& games, int tab, int selecte
         const int logoH = 9 * s, logoW = 11 * s;
         DrawDsLogo(cc, 12 * s, (bandH - logoH) / 2, s, spotAccent);
         const std::string title = "NoSplitNX";
-        const int topFontH = std::max(20, 8 * s);
+        const int topFontH = std::max(22, 9 * s);
         const int titleX = 12 * s + logoW + 5 * s;
         cc.ModernText(titleX, (bandH - topFontH) / 2, title, topFontH, th.title, true);
         const int titleW = cc.ModernTextWidth(title, topFontH);
@@ -1869,14 +1869,14 @@ inline void Draw(Canvas& c, const std::vector<Game>& games, int tab, int selecte
             if (SettingsPillRect(cc, sx, sy, sw, sh) && sx > titleX + titleW + 8 * s)
             {
                 const std::string settLabel = "Y: " + ToNiceTitle(UiLang::Tr("SETTINGS"));
-                const int settFontH = std::max(12, 5 * s - 1);
+                const int settFontH = std::max(15, 6 * s);
                 cc.FillGlass(sx, sy, sw, sh, 3 * s, 0xCC22222B, 0xCC16161D, 0xFF383844, 1);
                 cc.ModernText(sx + 5 * s, sy + (sh - settFontH) / 2, settLabel, settFontH, 0xFFE8E8F0, true);
             }
         }
 
         cc.FillGlass(segX, segY, segW, segH, std::max(3, 4 * s), 0x9015151B, 0x900E0E12, 0x24FFFFFF, 1);
-        const int badgeH = 12 * s;
+        const int badgeH = 13 * s;
         cc.DrawButtonBadge(segX - cc.ButtonBadgeWidth("L", s) - 5 * s, segY + (segH - badgeH) / 2, "L", s, 0xFF23232C, 0xFFE8E8F0, 0xFF3D3D4A);
         cc.DrawButtonBadge(segX + segW + 5 * s, segY + (segH - badgeH) / 2, "R", s, 0xFF23232C, 0xFFE8E8F0, 0xFF3D3D4A);
 
@@ -1890,8 +1890,8 @@ inline void Draw(Canvas& c, const std::vector<Game>& games, int tab, int selecte
                 { "A", "PLAY" }, { "Y", "SETTINGS" }, { "X", "RANDOM" }, { "L/R", "TABS" }, { "+", "QUIT" }
             };
             const int itemCount = 5;
-            const int bh = 12 * s;
-            const int dockFontH = std::max(16, 5 * s + 2);
+            const int bh = 13 * s;
+            const int dockFontH = std::max(18, 6 * s + 1);
             int totalW = 0;
             int widths[itemCount];
             for (int i = 0; i < itemCount; i++)
@@ -1968,12 +1968,12 @@ inline void Draw(Canvas& c, const std::vector<Game>& games, int tab, int selecte
         snprintf(timeBuf, sizeof(timeBuf), "%02d:%02d", hr, mn);
         const std::string dateStr = dateBuf;
         const std::string timeStr = timeBuf;
-        const int dateFontH = std::max(10, 4 * s);
-        const int timeFontH = std::max(12, 5 * s - 1);
+        const int dateFontH = std::max(12, 4 * s + 2);
+        const int timeFontH = std::max(15, 6 * s);
         const int dateW = ModernTextWidth(dateStr, dateFontH);
         const int timeW = ModernTextWidth(timeStr, timeFontH);
-        const int clockH = 11 * s;
-        const int clockW = dateW + timeW + 30 * s;
+        const int clockH = 12 * s;
+        const int clockW = dateW + timeW + 32 * s;
         const int clockX = c.w - clockW - 10 * s;
         const int clockY = (bandH - clockH) / 2;
         c.FillRound(clockX, clockY, clockW, clockH, 3 * s, 0x80181820);
@@ -2087,7 +2087,7 @@ inline void Draw(Canvas& c, const std::vector<Game>& games, int tab, int selecte
     for (int tIdx = 0; tIdx < TABS; tIdx++)
     {
         const std::string name = (tIdx == 0 ? ToNiceTitle(UiLang::Tr("ALL")) : tIdx == 1 ? "DS" : tIdx == 2 ? "GBA" : "GB/C");
-        const int tabH = std::max(14, InlineHeaderTabs(c) ? 5 * s : 6 * s);
+        const int tabH = std::max(16, InlineHeaderTabs(c) ? 6 * s : 7 * s);
         const int nameW = ModernTextWidth(name, tabH);
         const int cx = TabX(c, grid, tIdx);
         const int tx = cx - nameW / 2, ty = grid.tabsY + (grid.tabsH - tabH) / 2;
@@ -2198,8 +2198,8 @@ inline void Draw(Canvas& c, const std::vector<Game>& games, int tab, int selecte
                 tc.FillBlend(artPad, scrimY + row, artW, 1, (a << 24) | 0x000A0A0Eu);
             }
             std::string cardTitle = ShortCardTitle(g.name);
-            int nameFontH = std::max(16, (tile >= 300 ? 8 : 7) * s);
-            while (nameFontH > std::max(12, 4 * s + 2) && ModernTextWidth(cardTitle, nameFontH) > artW - 10 * s)
+            int nameFontH = std::max(18, (tile >= 270 ? 9 : 8) * s);
+            while (nameFontH > std::max(14, 5 * s) && ModernTextWidth(cardTitle, nameFontH) > artW - 10 * s)
                 --nameFontH;
             if (ModernTextWidth(cardTitle, nameFontH) > artW - 10 * s)
             {
@@ -2215,9 +2215,9 @@ inline void Draw(Canvas& c, const std::vector<Game>& games, int tab, int selecte
 
             const char* platText = g.platform == GBA ? "GBA" : g.platform == GB ? "GB/C" : "NDS";
             const uint32_t platBg = g.platform == GBA ? 0xCC2A243A : g.platform == GB ? 0xCC193227 : 0xCC181820;
-            const int badgeFontH = std::max(12, 4 * s + 2);
+            const int badgeFontH = std::max(14, 5 * s + 1);
             const int bW = ModernTextWidth(platText, badgeFontH) + 8 * s;
-            const int bH = 10 * s;
+            const int bH = 11 * s;
             const int bx = 5 * s, by = 5 * s;
             tc.FillRound(bx, by, bW, bH, 3 * s, platBg);
             ModernText(tc, bx + 4 * s, by + (bH - badgeFontH) / 2, platText, badgeFontH, 0xFFF2F2F6, true);
@@ -2801,7 +2801,7 @@ struct SettingsPage
         const int logoH = 9 * s;
         DrawDsLogo(c, 10 * s, (bandH - logoH) / 2, s, th.frame);
         const std::string title = group < 0 ? ToNiceTitle(UiLang::Tr("SETTINGS")) : ToNiceTitle(UiLang::Tr("SETTINGS")) + ": " + ToNiceTitle(UiLang::Tr(SettingsGroups()[group].name));
-        const int titleH = std::max(22, 8 * s);
+        const int titleH = std::max(24, 9 * s);
         const int tw = c.ModernTextWidth(title, titleH);
         c.ModernText((c.w - tw) / 2, (bandH - titleH) / 2, title, titleH, th.title);
         {
@@ -2809,37 +2809,37 @@ struct SettingsPage
             if (SettingsBackPillRect(c, bx, by, bw, bh) && bx + bw + 8 * s < (c.w - tw) / 2)
             {
                 const std::string backLbl = "B: " + ToNiceTitle(UiLang::Tr("BACK"));
-                const int backFontH = std::max(13, 5 * s);
+                const int backFontH = std::max(15, 6 * s);
                 c.FillGlass(bx, by, bw, bh, 3 * s, 0xEE22222B, 0xEE16161D, th.frame, 1);
-                c.ModernText(bx + 5 * s, by + (bh - backFontH) / 2, backLbl, backFontH, th.title, true);
+                c.ModernText(bx + 6 * s, by + (bh - backFontH) / 2, backLbl, backFontH, th.title, true);
             }
         }
         if (!items.empty() && c.w >= 480)
         {
             const std::string countStr = std::to_string(selected + 1) + " / " + std::to_string(items.size());
-            const int cntFontH = std::max(14, 5 * s + 1);
+            const int cntFontH = std::max(16, 6 * s);
             const int cntW = c.ModernTextWidth(countStr, cntFontH);
-            const int pillW = cntW + 10 * s;
-            const int pillH = 12 * s;
+            const int pillW = cntW + 12 * s;
+            const int pillH = 13 * s;
             const int px = c.w - pillW - 10 * s;
             const int py = (bandH - pillH) / 2;
             if (px > (c.w + tw) / 2 + 8 * s)
             {
                 c.FillRound(px, py, pillW, pillH, pillH / 2, 0xCC1A1A22);
                 c.OutlineRound(px, py, pillW, pillH, pillH / 2, 1, 0xFF383844);
-                c.ModernText(px + 5 * s, py + (pillH - cntFontH) / 2, countStr, cntFontH, th.subSel, false);
+                c.ModernText(px + 6 * s, py + (pillH - cntFontH) / 2, countStr, cntFontH, th.subSel, false);
             }
         }
-        const int width = std::min(c.w - 24 * s, 1080);
+        const int width = std::min(c.w - 18 * s, 1140);
         const int x = (c.w - width) / 2;
         struct Line { std::string text, value; int item; bool name; int h; };
         std::vector<Line> out;
         int selFirst = 0, selLast = 0;
         bool infoHeading = false;
-        const int nameFontH = std::max(20, 9 * ts);
-        const int descFontH = std::max(15, 6 * ts + 1);
-        lineH = std::max(28, (UiLang::Tall() ? 18 : 16) * ts);
-        const int descLineH = descFontH + std::max(4, 2 * ts);
+        const int nameFontH = std::max(24, 10 * ts + 2);
+        const int descFontH = std::max(19, 7 * ts + 2);
+        lineH = std::max(32, (UiLang::Tall() ? 20 : 18) * ts);
+        const int descLineH = descFontH + std::max(5, 2 * ts);
         const int cardPadBot = std::max(3, 2 * ts);
         const int gapH = std::max(8, 5 * ts);
         const int descMaxPx = std::max(80, width - 22 * ts);
@@ -2874,7 +2874,7 @@ struct SettingsPage
                 out.push_back({ "", "", -1, false, gapH });
         }
         int top = (c.h > c.w ? 48 : 30) * s;
-        const int dockH = 18 * s;
+        const int dockH = 19 * s;
         const int bottom = c.h - dockH - 3 * s;
         const int availH = std::max(lineH, bottom - top);
         if (follow && !out.empty())
@@ -3086,8 +3086,8 @@ struct SettingsPage
             { "A", group < 0 ? "OPEN" : "CHANGE" }, { "B", "BACK" }
         };
         const int itemCount = 2;
-        const int bh = 12 * s;
-        const int dockFontH = std::max(16, 5 * s + 2);
+        const int bh = 13 * s;
+        const int dockFontH = std::max(18, 6 * s + 1);
         int totalW = 0;
         int widths[itemCount];
         for (int i = 0; i < itemCount; i++)
@@ -3132,12 +3132,12 @@ inline void DrawStatusModal(Canvas& c, const std::string& title, const std::stri
     const int s = std::max(1, std::min(c.w, c.h) / 240);
     c.FillBlend(0, 0, c.w, c.h, 0xC8050812);
 
-    const int mw = std::min(c.w - 28 * s, 210 * s);
-    const int innerW = std::max(120, mw - 24 * s);
-    const int titleH = std::max(18, 7 * s);
-    const int msgH = std::max(16, 6 * s);
-    const int detH = std::max(14, 5 * s);
-    const int hintH = std::max(13, 5 * s);
+    const int mw = std::min(c.w - 24 * s, 230 * s);
+    const int innerW = std::max(140, mw - 24 * s);
+    const int titleH = std::max(22, 9 * s);
+    const int msgH = std::max(20, 8 * s);
+    const int detH = std::max(17, 7 * s);
+    const int hintH = std::max(15, 6 * s);
 
     const std::string trTitle = title.empty() ? std::string() : ToNiceTitle(UiLang::Tr(title));
     const std::string trMsg = message.empty() ? std::string() : ToNiceSentence(UiLang::Tr(message));
