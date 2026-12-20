@@ -238,7 +238,7 @@ NoSplitNX pairs the [melonDS](https://melonds.kuribo64.net) DS JIT core with a c
 **Give this repository a Star and share it with fellow Switch & Pokémon ROM-hack players!**
 
 [![Star on GitHub](https://img.shields.io/badge/Star%20NoSplitNX%20on%20GitHub-EAB308?style=for-the-badge&logo=github&logoColor=black)](https://github.com/IamCarron/NoSplitNX/stargazers)
-[![Download Latest Release](https://img.shields.io/badge/Download%20v1.3.1-D92B2B?style=for-the-badge&logo=nintendoswitch&logoColor=white)](https://github.com/IamCarron/NoSplitNX/releases/latest)
+[![Download Latest Release](https://img.shields.io/badge/Download%20v1.3.2-D92B2B?style=for-the-badge&logo=nintendoswitch&logoColor=white)](https://github.com/IamCarron/NoSplitNX/releases/latest)
 
 <br />
 

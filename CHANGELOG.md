@@ -3,6 +3,11 @@
 
 ## Unreleased
 
+
+## v1.3.2 — Boundless Black 2 Companion, Translations & Switch Fixes
+
+Fixes and improvements for Nintendo Switch:
+
 - **Boundless Black 2 Companion & 512 MB DS cart assets (`pokedaisy/ds/`, `common/rom_identity.h`, `frontend/main.cpp`)**: enabled PokeDaisy's Companion, Field HUD, Quick Menu (`L3`) and Modern Battle Strip on verified Boundless Black 2 builds (`v1.0`..`v1.1.0`), added Fairy (`18`) type badge/colour support, added a zero-copy ROM view in `map_art.{h,cpp}` so all 512 MB Gen 5 sequels (Black 2, White 2, Boundless Black 2) load icons, Pokédex metadata and move base PP cleanly, decoded Boundless species `710..1085` and ARM9 `newSpecies` palettes, and added a `Black2ButtonsReady` fallback for the classic Gen 5 battle strip.
 - **PokeDaisy UI & DS Companion translations (`pokedaisy/core/`, `pokedaisy/ui/`, `pokedaisy/ds/`)**: wrapped remaining unwrapped strings across Settings, HUD, Party, Bag, Dex, Map and Battle views in `pd_tr(...)`, added UTF-8 Latin-1 decoding for Gen 5 text banks, and populated missing Spanish (`es`) entries in `pd_tr_gen.c` (plus French/German/Italian/Portuguese for newly added statuses, types, natures and UI labels).
 - **Switch fastmem lockout, flicker & audio smoothness (`frontend/main.cpp`, `frontend/switch_interpolation.h`, `frontend/audiostretch.h`)**: cleared `fastmem-starting` at frame 45 instead of 300 so quick exits do not lock out JIT fast memory; tightened `SwitchInterpolation` thresholds to reduce pause/resume oscillation; bridged widescreen `heldWorld` frames (`wideFrames >= 2`, `frame - heldFrame <= 4`) to prevent brief side-margin flashes; and added a `2400..4800`-sample deadband in `AudioQueueSlowdown` so normal jitter no longer triggers music time-stretching.
