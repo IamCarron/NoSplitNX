@@ -172,5 +172,14 @@ private:
 inline double AudioQueueSlowdown(double frameSlowdown, int queuedSamples)
 {
     constexpr double target = 4800.0; // 100 ms at 48 kHz
-    return frameSlowdown * (1.0 + 0.5 * (target - std::max(0, queuedSamples)) / target);
+    constexpr double quietLow = 2400.0; // 50 ms: normal playback jitter stays un-stretched
+    const double q = std::max(0, queuedSamples);
+    double factor = 1.0;
+    if (q < quietLow)
+        factor = 1.04 + 0.46 * (quietLow - q) / quietLow;
+    else if (q < target)
+        factor = 1.0 + 0.04 * (target - q) / (target - quietLow);
+    else
+        factor = 1.0 + 0.5 * (target - q) / target;
+    return frameSlowdown * factor;
 }

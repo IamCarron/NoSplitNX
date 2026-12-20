@@ -212,10 +212,11 @@ static void status_chip(struct pd_canvas* c, int x, int y, const char* label) {
     uint32_t rim = ((((color >> 16) & 0xFF) * 65 / 100) << 16) | ((((color >> 8) & 0xFF) * 65 / 100) << 8)
         | ((color & 0xFF) * 65 / 100);
     uint32_t shadow = ((((color >> 16) & 0xFF) / 2) << 16) | ((((color >> 8) & 0xFF) / 2) << 8) | ((color & 0xFF) / 2);
-    int w = pd_text_width(label) + 8;
+    const char* shown = pd_tr(label);
+    int w = pd_text_width(shown) + 8;
     pd_round_rect(c, x, y, w, 14, 2, rim);
     pd_round_rect(c, x + 1, y + 1, w - 2, 12, 1, color);
-    pd_text(c, x + 4, y - 1, label, 0xFFFFFF, shadow);
+    pd_text(c, x + 4, y - 1, shown, 0xFFFFFF, shadow);
 }
 
 // An empty slot: its box, faint over the backdrop (drawn whole, then blended in).
@@ -1103,7 +1104,7 @@ static void summary_stats_left(struct pd_canvas* c, const struct pd_summary_view
         y += 15;
     }
     if (st && st->hasNature && st->nature >= 0 && st->nature < pd_nature_names_count && y + 15 <= bottom) {
-        pd_text_fit(c, 13, y, w, pd_nature_names[st->nature], PD_LABEL, PD_LABEL_SHADOW);
+        pd_text_fit(c, 13, y, w, pd_tr(pd_nature_names[st->nature]), PD_LABEL, PD_LABEL_SHADOW);
         y += 15;
     }
     if (v->friendship >= 0 && y + 15 <= bottom) {
@@ -1601,7 +1602,7 @@ void ui_mon_summary(struct pd_ui* ui, struct pd_canvas* c, const struct pd_game*
         const char* label = ui->summaryStats ? "MOVES" : "STATS";
         int bw = pd_text_width(pd_tr("MOVES")) + 16;
         ui_platinum(ui, c, bx, by, bw, btnH, STATS_PURPLE, STATS_PURPLE_DARK, HIT_SUMMARY_STATS);
-        ui_platinum_label(c, bx, by, bw, btnH, label);
+        ui_platinum_label(c, bx, by, bw, btnH, pd_tr(label));
         bx += bw + 3;
     }
     if (!egg) {
@@ -1609,7 +1610,7 @@ void ui_mon_summary(struct pd_ui* ui, struct pd_canvas* c, const struct pd_game*
         const char* label = ui->summaryInfo ? "MOVES" : "INFO";
         int bw = pd_text_width(pd_tr("MOVES")) + 16;
         ui_platinum(ui, c, bx, by, bw, btnH, 0x4890D8, 0x2860A0, HIT_SUMMARY_INFO);
-        ui_platinum_label(c, bx, by, bw, btnH, label);
+        ui_platinum_label(c, bx, by, bw, btnH, pd_tr(label));
         bx += bw + 3;
     }
     // EVOLVE (TRADE EVOS, MonDetailScreen's): a Pokémon that evolves by trading evolves here, through the game's own scene.
@@ -1617,7 +1618,7 @@ void ui_mon_summary(struct pd_ui* ui, struct pd_canvas* c, const struct pd_game*
         int bw = pd_text_width(pd_tr("EVOLVE")) + 16;
         if (bx + bw <= colX - 3) {
             ui_platinum(ui, c, bx, by, bw, btnH, 0xE07828, 0xA04C10, HIT_SUMMARY_EVOLVE);
-            ui_platinum_label(c, bx, by, bw, btnH, "EVOLVE");
+            ui_platinum_label(c, bx, by, bw, btnH, pd_tr("EVOLVE"));
             bx += bw + 3;
         }
     }
@@ -1626,7 +1627,7 @@ void ui_mon_summary(struct pd_ui* ui, struct pd_canvas* c, const struct pd_game*
         int bw = pd_text_width(pd_tr("SWITCH")) + 16;
         if (bx + bw <= colX - 3) {
             ui_platinum(ui, c, bx, by, bw, btnH, 0x3870C8, 0x204890, HIT_SUMMARY_SWITCH);
-            ui_platinum_label(c, bx, by, bw, btnH, "SWITCH");
+            ui_platinum_label(c, bx, by, bw, btnH, pd_tr("SWITCH"));
         }
     }
 }

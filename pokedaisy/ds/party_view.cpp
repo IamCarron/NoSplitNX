@@ -8,6 +8,7 @@ extern "C" {
 #include "pd_ui.h"
 #include "pd_ui_internal.h"
 #include "pd_tables.h"
+#include "pd_tr.h"
 #include "pd_stats.h"
 #include "pd_experience.h"
 }
@@ -69,11 +70,11 @@ void party_summary(pd_canvas* c,const DsCompanion& s,const std::vector<std::vect
   pd_summary_view shared{};
   shared.ctx = &ctx;
   shared.icon = icon;
-  shared.name = mon.egg ? "EGG" : mon.nickname.c_str();
+  shared.name = mon.egg ? pd_tr("EGG") : mon.nickname.c_str();
   shared.selected = selected;
   shared.count = int(s.party.size());
-  shared.primary = mon.egg ? nullptr : page ? "A MOVES" : "A STATS";
-  shared.secondary = mon.egg ? nullptr : page == 2 ? "SEL MOVES" : "SEL LEARN";
+  shared.primary = mon.egg ? nullptr : pd_tr(page ? "A MOVES" : "A STATS");
+  shared.secondary = mon.egg ? nullptr : pd_tr(page == 2 ? "SEL MOVES" : "SEL LEARN");
   shared.handheldControls = true;
   shared.learnPage = page == PD_SUMMARY_LEARN;
   shared.level = mon.level; shared.hp = mon.hp; shared.maxHp = mon.maxHp;
@@ -82,7 +83,7 @@ void party_summary(pd_canvas* c,const DsCompanion& s,const std::vector<std::vect
   shared.status = mon.status; shared.egg = mon.egg;
   shared.experience = mon.experience; shared.hasExperience = true; shared.expPercent = -1;
   shared.speciesName = ds_species(mon.species, s.game);
-  shared.heldItem = mon.heldItem ? ds_item(mon.heldItem, s.game) : "NONE";
+  shared.heldItem = mon.heldItem ? ds_item(mon.heldItem, s.game) : pd_tr("NONE");
   shared.friendship = mon.friendship;
   const int growth = art && size_t(mon.species) < art->details.size() ? art->details[mon.species].growth : -1;
   pd_exp xp{};

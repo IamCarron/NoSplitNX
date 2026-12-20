@@ -108,11 +108,12 @@ void ui_art(struct pd_canvas* c, const struct pd_art* art, int x, int y, int sca
 }
 
 uint32_t ui_type_color(int type) {
-    static const uint32_t COLORS[18] = {
+    static const uint32_t COLORS[19] = {
         0xA8A878, 0xC03028, 0xA890F0, 0xA040A0, 0xE0C068, 0xB8A038, 0xA8B820, 0x705898, 0xB8B8D0,
         0x68A090, 0xF08030, 0x6890F0, 0x78C850, 0xF8D030, 0xF85888, 0x98D8D8, 0x7038F8, 0x705848,
+        0xEE99AC,
     };
-    return type >= 0 && type < 18 ? COLORS[type] : PD_MUTED;
+    return type >= 0 && type < 19 ? COLORS[type] : PD_MUTED;
 }
 
 int ui_type_badge(struct pd_canvas* c, int x, int y, int type) {
@@ -184,9 +185,10 @@ void ui_status_badge(struct pd_canvas* c, int x, int y, uint32_t status) {
     else if (!strcmp(label, "PAR")) fill = STATUS_FILL_PAR;
     else if (!strcmp(label, "BRN")) fill = STATUS_FILL_BRN;
     else if (!strcmp(label, "FRZ")) fill = STATUS_FILL_FRZ;
-    int w = pd_text_width(label) + 6;
+    const char* shown = pd_tr(label);
+    int w = pd_text_width(shown) + 6;
     pd_round_rect(c, x, y, w, 14, 2, fill);
-    pd_text(c, x + 3, y - 2, label, 0xFFFFFF, PD_NO_SHADOW);
+    pd_text(c, x + 3, y - 2, shown, 0xFFFFFF, PD_NO_SHADOW);
 }
 
 void ui_notice(struct pd_canvas* c, const char* title, const char* line1, const char* line2) {

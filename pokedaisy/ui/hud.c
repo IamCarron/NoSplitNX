@@ -9,6 +9,7 @@
 #include "pd_map.h"
 #include "pd_style.h"
 #include "pd_tables.h"
+#include "pd_tr.h"
 #include "quick_menu.h"
 #include <stdio.h>
 #include <string.h>
@@ -502,9 +503,10 @@ static void status_chip(struct hud *u, int cx, int y, const char *label) {
     pd_round_rect(c, cx - (TILE - 3) / 2, y, TILE - 3, TAG_H - 2, 1, fill);
     return;
   }
-  int w = pd_text_width(label) + 6;
+  const char *shown = pd_tr(label);
+  int w = pd_text_width(shown) + 6;
   pd_round_rect(c, cx - w / 2, y, w, 13, 2, fill);
-  pd_text(c, cx - w / 2 + 3, y - 2, label, 0xFFFFFF, PD_NO_SHADOW);
+  pd_text(c, cx - w / 2 + 3, y - 2, shown, 0xFFFFFF, PD_NO_SHADOW);
 }
 
 static const char *mon_status(const struct pd_mon *m) {
@@ -778,7 +780,7 @@ static int repel_inner_w(const struct hud *u, bool narrow) {
   snprintf(t, sizeof t, "%d", u->h->repel);
   if (mini)
     return MINI_ITEM + 2 + (tiny_width(t) > MINI_BAR ? tiny_width(t) : MINI_BAR);
-  int words = pd_text_width(t) + (narrow ? 0 : 3 + pd_text_width("steps")), bar = narrow ? 30 : 46;
+  int words = pd_text_width(t) + (narrow ? 0 : 3 + pd_text_width(pd_tr("steps"))), bar = narrow ? 30 : 46;
   return PD_ITEM_ICON + 3 + (words > bar ? words : bar);
 }
 #define REPEL_INNER_H (mini ? MINI_ITEM : PD_ITEM_ICON + 2)
@@ -813,7 +815,7 @@ static void repel_inner(struct hud *u, int x, int y, bool narrow) {
   snprintf(t, sizeof t, "%d", h->repel);
   int w = text(u, tx, y - 2, t, h->repel <= 20 ? u->L->accent : u->L->text);
   if (!narrow)
-    text(u, tx + w + 3, y - 2, "steps", u->L->muted);
+    text(u, tx + w + 3, y - 2, pd_tr("steps"), u->L->muted);
   int full = h->repelFull > 0 ? h->repelFull : 100;
   int left = h->repel * (bar - 2) / full;
   if (left > bar - 2)

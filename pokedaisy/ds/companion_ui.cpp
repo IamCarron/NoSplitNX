@@ -20,6 +20,7 @@
 extern "C" {
 #include "pd_style.h"
 #include "pd_tables.h"
+#include "pd_tr.h"
 #include "pd_ui_internal.h" // the shared hit ids (HIT_OPTION)
 }
 namespace {
@@ -116,7 +117,7 @@ const std::vector<int>* DsCompanionUi::dex_order() const{
 void DsCompanionUi::draw_body(pd_ui* u,pd_canvas* c){
   if(!supported || !snapshot->valid){
     pd_title_box(c,4,4,c->w-8,24,PD_TITLE_FILL);
-    pd_text(c,12,9,supported?"WAITING FOR SAVE DATA":"COMPANION UNAVAILABLE FOR THIS ROM",PD_TITLE_TEXT,PD_TITLE_SHADOW);return;
+    pd_text(c,12,9,pd_tr(supported?"WAITING FOR SAVE DATA":"COMPANION UNAVAILABLE FOR THIS ROM"),PD_TITLE_TEXT,PD_TITLE_SHADOW);return;
   }
   if(u->tab==PD_TAB_PARTY)
     ds_party_view(c,*snapshot,*icons,selected,summary,page,&dexArt,learnRow,&learnLast,&hits);
@@ -145,8 +146,8 @@ void DsCompanionUi::draw_body(pd_ui* u,pd_canvas* c){
       ds_dex_entry(c,*snapshot,dexEntry,number,*icons,details,dexPage,dexEvolutions,dexSpots,
                    dexRow,int(entries.size()),dexSection,dexDetailRow,&hits);
     }else{
-      const char* label=dexArt.regional.empty()?nullptr:!regional?"NATIONAL DEX":
-        game==DsGame::Platinum?"SINNOH DEX":game==DsGame::Johto?"JOHTO DEX":"UNOVA DEX";
+      const char* label=dexArt.regional.empty()?nullptr:!regional?pd_tr("NATIONAL DEX"):
+        pd_tr(game==DsGame::Platinum?"SINNOH DEX":game==DsGame::Johto?"JOHTO DEX":"UNOVA DEX");
       ds_dex_view(c,*snapshot,filter,dexRow,dexFilterFocus,icons,regional,label);
     }
   }

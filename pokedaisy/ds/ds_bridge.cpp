@@ -138,11 +138,14 @@ struct Bridge::Impl
     const DsBattleStyle* battleStyle = nullptr;
     bool supported = false;
     bool soulSilver = false;
+    bool boundless = false;
     bool loaded = false;
     bool assetsLoaded = false;
     char headerLang = 0;
 
-    std::vector<uint8_t> romCopy; // kept only until lazy cart art load completes, then freed
+    const uint8_t* romPtr = nullptr; // non-owning view of melonDS's loaded cart buffer until Unload()
+    size_t romLen = 0;
+    DsBoundlessTables boundlessTables{};
     std::string dir;
 
     DsCompanionUi shell{};
@@ -224,15 +227,16 @@ struct Bridge::Impl
 
     void EnsureCartAssets()
     {
-        if (assetsLoaded || game == DsGame::Unsupported || romCopy.empty()) return;
+        if (assetsLoaded || game == DsGame::Unsupported || !romPtr || romLen < 0x200) return;
         assetsLoaded = true;
-        mapArt = ds_map_art(romCopy, game);
-        partyIcons = ds_party_icons(romCopy, game);
-        shell.dexArt = ds_dex_art(romCopy, game);
-        hudItemIcons = ds_hud_item_icons(romCopy, game);
-        ds_battle_set_base_pp(ds_move_base_pp(romCopy, game));
-        // Release the temporary ROM copy once art/tables are unpacked into compact vectors.
-        std::vector<uint8_t>().swap(romCopy);
+        mapArt = ds_map_art(romPtr, romLen, game, boundless);
+        partyIcons = ds_party_icons(romPtr, romLen, game, boundless,
+                                    boundless && !boundlessTables.iconPalettes.empty() ? boundlessTables.iconPalettes.data() : nullptr,
+                                    boundless ? boundlessTables.iconPalettes.size() : 0);
+        shell.dexArt = ds_dex_art(romPtr, romLen, game, boundless);
+        hudItemIcons = ds_hud_item_icons(romPtr, romLen, game);
+        if (!boundless)
+            ds_battle_set_base_pp(ds_move_base_pp(romPtr, romLen, game));
     }
 
     void Refresh(uint8_t* mainRam, size_t mainRamSize, bool inBattle)
@@ -451,39 +455,56 @@ bool Bridge::Load(const uint8_t* romData, size_t romLen, const std::string& data
     Unload();
     if (!romData || romLen < 0x200) return false;
 
-    // Retail Black 2's tables cannot describe Boundless's added species or its
-    // relocated data. Keep its Companion and RAM-writing helpers unavailable
-    // until the separate Boundless readers are integrated, including IREO copies.
-    if (RomIdentity::Identify(romData, romLen).boundlessCandidate)
+    const auto romId = RomIdentity::Identify(romData, romLen);
+    if (romId.boundlessCandidate && !romId.build)
     {
-        fprintf(stderr, "[pokedaisy-ds] Companion unavailable for Boundless; retail Black 2 tables are incompatible.\n");
+        fprintf(stderr, "[pokedaisy-ds] Companion unavailable for unrecognised Boundless build.\n");
         return false;
     }
 
     // Hash the in-RAM cartridge image to match PokeDaisy's exact Gen 4 / Gen 5 tables.
-    struct pd_sha1 sha{};
-    pd_sha1_init(&sha);
-    pd_sha1_update(&sha, romData, romLen);
     char shaHex[41] = {};
-    pd_sha1_hex(&sha, shaHex);
-
-    const char* canon = ds_open_cart(shaHex);
-    impl->game = ds_companion_game(canon ? canon : shaHex);
-    impl->supported = (impl->game != DsGame::Unsupported);
-    impl->soulSilver = romLen >= 16 && !memcmp(romData + 12, "IPG", 3);
-    impl->headerLang = romLen >= 16 ? (char)romData[15] : 0;
-
-    if (!impl->supported)
+    const char* canon = nullptr;
+    if (romId.build)
     {
-        impl->game = FallbackGameFromCode(romData, romLen, impl->soulSilver);
-        impl->supported = (impl->game != DsGame::Unsupported);
+        impl->boundless = true;
+        impl->game = DsGame::Black2;
+        impl->supported = true;
+        impl->soulSilver = false;
+        impl->headerLang = romLen >= 16 ? (char)romData[15] : 'E';
+        ds_open_cart("");
+        ds_select_port_by_code(romId.familyCode.c_str(), 0);
+        impl->boundlessTables = ds_boundless_tables(romData, romLen,
+            romId.build->arm9Offset, romId.build->arm9Size, romId.build->newSpecies);
+        ds_set_boundless(&impl->boundlessTables);
+        ds_battle_set_base_pp(impl->boundlessTables.movePp);
     }
-    if (!impl->supported) return false;
-    if (romLen >= 0x20)
+    else
     {
-        char code4[5] = {};
-        memcpy(code4, romData + 12, 4);
-        ds_select_port_by_code(code4, romData[0x1E]);
+        struct pd_sha1 sha{};
+        pd_sha1_init(&sha);
+        pd_sha1_update(&sha, romData, romLen);
+        pd_sha1_hex(&sha, shaHex);
+
+        canon = ds_open_cart(shaHex);
+        impl->game = ds_companion_game(canon ? canon : shaHex);
+        impl->supported = (impl->game != DsGame::Unsupported);
+        impl->soulSilver = romLen >= 16 && !memcmp(romData + 12, "IPG", 3);
+        impl->headerLang = romLen >= 16 ? (char)romData[15] : 0;
+
+        if (!impl->supported)
+        {
+            impl->game = FallbackGameFromCode(romData, romLen, impl->soulSilver);
+            impl->supported = (impl->game != DsGame::Unsupported);
+        }
+        if (!impl->supported) return false;
+        if (romLen >= 0x20)
+        {
+            char code4[5] = {};
+            memcpy(code4, romData + 12, 4);
+            ds_select_port_by_code(code4, romData[0x1E]);
+        }
+        ds_battle_set_base_pp(ds_move_base_pp(romData, romLen, impl->game));
     }
 
     impl->fieldGame = pk_nds_field_game_rom(romData, (uint32_t)romLen);
@@ -505,9 +526,10 @@ bool Bridge::Load(const uint8_t* romData, size_t romLen, const std::string& data
     // Keep HUD off by default until enabled so existing DS players see zero surprise clutter.
     SyncLanguage(langCode);
 
-    // Keep a copy only if ROM is <= 256 MB so we can unpack map/icon/dex NARCs lazily on first open.
-    if (romLen <= (256u << 20))
-        impl->romCopy.assign(romData, romData + romLen);
+    // Keep a non-owning view of the loaded cartridge so 512 MB Gen 5 sequels
+    // (Black 2, White 2, Boundless Black 2) unpack map/icon/dex NARCs cleanly with zero extra RAM.
+    impl->romPtr = romData;
+    impl->romLen = romLen;
 
     impl->loaded = true;
     impl->assetsLoaded = false;
@@ -519,8 +541,9 @@ bool Bridge::Load(const uint8_t* romData, size_t romLen, const std::string& data
         pk_nds_field_set_rates(wr.triples, wr.count);
         pk_nds_field_reset_wild();
     }
-    fprintf(stderr, "[pokedaisy-ds] loaded game=%d field=%s sha1=%.12s\n",
-            (int)impl->game, impl->fieldGame ? impl->fieldGame->name : "none", shaHex);
+    fprintf(stderr, "[pokedaisy-ds] loaded game=%d field=%s boundless=%d sha1=%.12s\n",
+            (int)impl->game, impl->fieldGame ? impl->fieldGame->name : "none", impl->boundless ? 1 : 0,
+            impl->boundless ? "boundless" : shaHex);
     return true;
 }
 
@@ -541,7 +564,11 @@ void Bridge::Unload()
     impl->battleActive = false;
     impl->battleHold = 0;
     impl->battlePanelArtValid = false;
-    std::vector<uint8_t>().swap(impl->romCopy);
+    impl->boundless = false;
+    impl->boundlessTables = DsBoundlessTables{};
+    ds_set_boundless(nullptr);
+    impl->romPtr = nullptr;
+    impl->romLen = 0;
 }
 
 void Bridge::OnReset()

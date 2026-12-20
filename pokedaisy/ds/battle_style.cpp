@@ -509,17 +509,17 @@ void native_move_card(pd_canvas& canvas,Rect dst,const uint32_t* lower,int slot)
 // The type names the games print on their move cards: capitals, cut to six (ELECTR, PSYCHC), in type order.
 const char* card_type(int type){
   static constexpr const char* en[]={"NORMAL","FIGHT","FLYING","POISON","GROUND","ROCK","BUG","GHOST","STEEL","???",
-    "FIRE","WATER","GRASS","ELECTR","PSYCHC","ICE","DRAGON","DARK"};
+    "FIRE","WATER","GRASS","ELECTR","PSYCHC","ICE","DRAGON","DARK","FAIRY"};
   static constexpr const char* fr[]={"NORMAL","COMBAT","VOL","POISON","SOL","ROCHE","INSECT","SPECTR","ACIER","???",
-    "FEU","EAU","PLANTE","ELECTR","PSY","GLACE","DRAGON","TENEBR"};
+    "FEU","EAU","PLANTE","ELECTR","PSY","GLACE","DRAGON","TENEBR","FEE"};
   static constexpr const char* de[]={"NORMAL","KAMPF","FLUG","GIFT","BODEN","GESTEN","KAFER","GEIST","STAHL","???",
-    "FEUER","WASSER","PFLANZ","ELEKTR","PSYCHO","EIS","DRACHE","UNLICH"};
+    "FEUER","WASSER","PFLANZ","ELEKTR","PSYCHO","EIS","DRACHE","UNLICH","FEE"};
   static constexpr const char* it[]={"NORMAL","LOTTA","VOLANT","VELENO","TERRA","ROCCIA","COLEOT","SPETTR","ACCIAO","???",
-    "FUOCO","ACQUA","ERBA","ELETT","PSICO","GHIACC","DRAGO","BUIO"};
+    "FUOCO","ACQUA","ERBA","ELETT","PSICO","GHIACC","DRAGO","BUIO","FOLLET"};
   static constexpr const char* es[]={"NORMAL","LUCHA","VOLADR","VENENO","TIERRA","ROCA","BICHO","FANTAS","ACERO","???",
-    "FUEGO","AGUA","PLANTA","ELECTR","PSIQUI","HIELO","DRAGON","SINIES"};
+    "FUEGO","AGUA","PLANTA","ELECTR","PSIQUI","HIELO","DRAGON","SINIES","HADA"};
   static constexpr const char* pt[]={"NORMAL","LUTAR","VOADOR","VENENO","TERRA","PEDRA","INSETO","FANTAS","ACO","???",
-    "FOGO","AGUA","PLANTA","ELETR","PSIQ","GELO","DRAGAO","SOMBRI"};
+    "FOGO","AGUA","PLANTA","ELETR","PSIQ","GELO","DRAGAO","SOMBRI","FADA"};
   const char* const* table=en;
   switch(pd_tr_language()){
     case PD_LANG_FR:table=fr;break;

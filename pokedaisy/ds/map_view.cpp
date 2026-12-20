@@ -5,6 +5,7 @@
 #include <string_view>
 #include <algorithm>
 extern "C" {
+#include "pd_tr.h"
 #include "pd_ui.h"
 }
 
@@ -84,7 +85,7 @@ DsMapPosition ds_map_position(const DsCompanion& s){
 
 static void map_actions(pd_canvas* c,pd_map_viewport view,int selected,std::vector<ds_touch_hit>* hits){
   const int y=view.y+20, right=view.x+view.w-4;
-  const char* labels[]={"PLACES","ME"};
+  const char* labels[]={pd_tr("PLACES"),pd_tr("ME")};
   const int widths[]={pd_text_width(labels[0])+16,pd_text_width(labels[1])+16};
   for(int i=0;i<2;++i){
     const int x=right-widths[1]-(i?0:widths[0]+4), w=widths[i];
@@ -130,7 +131,7 @@ pd_map_viewport ds_map_view(pd_canvas* c,const DsCompanion& s,const DsMapArt& ar
       if(p>>24)pd_fill(&page,cx-side/2+col,cy-side/2+row,1,1,p&0xffffff);
     }
   }
-  pd_map_source source{pixels.data(),art.width,art.height,*label?label:"No location",
+  pd_map_source source{pixels.data(),art.width,art.height,*label?label:pd_tr("No location"),
     art.cursor.empty()?x:-1,art.cursor.empty()?y:-1,tile,tile};
   const pd_map_viewport view=pd_ui_map_view(c,&source);
   ds_touch_add(hits,view.x,view.y,view.w,view.h,DS_HIT_MAP);

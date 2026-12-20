@@ -9,6 +9,7 @@ extern "C" {
 #include "pd_ui_internal.h"
 #include "pd_style.h"
 #include "pd_tables.h"
+#include "pd_tr.h"
 
 }
 namespace {
@@ -32,32 +33,32 @@ void ds_move_row(const void* ctx, bool machine, int index, pd_dex_move_row* row)
 std::string evolution_requirement(const DsDexEvolution& evo,DsGame game){
   int method=evo.method,param=evo.param;
   if(ds_unova(game)){
-    if(method==7)return param?std::string("Trade for ")+ds_species(param,game):"Trade";
+    if(method==7)return param?std::string(pd_tr("Trade for "))+ds_species(param,game):pd_tr("Trade");
     if(method>7)--method;
   }
-  const std::string level=param>0 && param<=100?"Lv"+std::to_string(param):"Level up";
+  const std::string level=param>0 && param<=100?"Lv"+std::to_string(param):pd_tr("Level up");
   switch(method){
-    case 1:return "Level up with friendship";
-    case 2:return "Friendship by day";
-    case 3:return "Friendship by night";
+    case 1:return pd_tr("Level up with friendship");
+    case 2:return pd_tr("Friendship by day");
+    case 3:return pd_tr("Friendship by night");
     case 4:case 13:return level;
-    case 5:return "Trade";
-    case 6:return std::string("Trade holding ")+ds_item(param,game);
-    case 7:return std::string("Use ")+ds_item(param,game);
+    case 5:return pd_tr("Trade");
+    case 6:return std::string(pd_tr("Trade holding "))+ds_item(param,game);
+    case 7:return std::string(pd_tr("Use "))+ds_item(param,game);
     case 8:return level+" / ATK > DEF";
     case 9:return level+" / ATK = DEF";
     case 10:return level+" / ATK < DEF";
-    case 11:case 12:return level+" / personality";
-    case 14:return level+" / spare party slot";
-    case 15:return "Level up with beauty";
-    case 16:case 17:return std::string(ds_item(param,game))+(method==16?" / male":" / female");
-    case 18:case 19:return std::string("Hold ")+ds_item(param,game)+(method==18?" / day":" / night");
-    case 20:return std::string("Know ")+ds_move(param,game);
-    case 21:return std::string("Party has ")+ds_species(param,game);
-    case 22:return level+" / male";
-    case 23:return level+" / female";
-    case 24:case 25:case 26:return "Level up at special place";
-    default:return "Special condition";
+    case 11:case 12:return level+pd_tr(" / personality");
+    case 14:return level+pd_tr(" / spare party slot");
+    case 15:return pd_tr("Level up with beauty");
+    case 16:case 17:return std::string(ds_item(param,game))+pd_tr(method==16?" / male":" / female");
+    case 18:case 19:return std::string(pd_tr("Hold "))+ds_item(param,game)+pd_tr(method==18?" / day":" / night");
+    case 20:return std::string(pd_tr("Know "))+ds_move(param,game);
+    case 21:return std::string(pd_tr("Party has "))+ds_species(param,game);
+    case 22:return level+pd_tr(" / male");
+    case 23:return level+pd_tr(" / female");
+    case 24:case 25:case 26:return pd_tr("Level up at special place");
+    default:return pd_tr("Special condition");
   }
 }
 }
@@ -87,7 +88,7 @@ void ds_dex_view(pd_canvas* c,const DsCompanion& s,int filter,int selected,int f
   const auto entries=ds_dex_rows(s,filter,regional);
   const int rows=std::max(1,(c->h-19)/rowH),count=int(entries.size());
   if(!count){
-    pd_text(c,listX+10,13,"NONE",PD_MUTED,PD_MUTED_SHADOW);
+    pd_text(c,listX+10,13,pd_tr("NONE"),PD_MUTED,PD_MUTED_SHADOW);
     return;
   }
   selected=std::clamp(selected,0,count-1);
@@ -140,7 +141,7 @@ void ds_dex_entry(pd_canvas* c,const DsCompanion& s,int species,int number,const
       const auto& x = *static_cast<const Context*>(data);
       const auto& evo = x.links[i];
       const bool incoming = evo.to == x.species;
-      std::snprintf(row->name, sizeof row->name, "%s  %s", incoming ? "FROM" : "TO",
+      std::snprintf(row->name, sizeof row->name, "%s  %s", pd_tr(incoming ? "FROM" : "TO"),
                     ds_species(incoming ? evo.from : evo.to, x.game));
       const auto req = evolution_requirement(evo, x.game);
       std::snprintf(row->requirement, sizeof row->requirement, "%s", req.c_str());
@@ -148,14 +149,14 @@ void ds_dex_entry(pd_canvas* c,const DsCompanion& s,int species,int number,const
     pd_ui_dex_links(c, pane, &links, detailRow);
   }else if(section==DsDexSection::Area){
     if(spots.empty())
-      pd_text_wrap(c,tx+4,40,tw-8,15,3,"No ordinary wild encounters listed.",PD_MUTED,PD_MUTED_SHADOW);
+      pd_text_wrap(c,tx+4,40,tw-8,15,3,pd_tr("No ordinary wild encounters listed."),PD_MUTED,PD_MUTED_SHADOW);
     constexpr int rowH=46;
     const int visible=std::max(1,(h-54)/rowH);
     const int first=std::clamp(detailRow-visible/2,0,std::max(0,int(spots.size())-visible));
     const bool seasons=ds_unova(s.game);
     const unsigned all=seasons?15:7;
-    const char* const times[]={"MORN","DAY","NIGHT"};
-    const char* const months[]={"SPR","SUM","AUT","WIN"};
+    const char* const times[]={pd_tr("MORN"),pd_tr("DAY"),pd_tr("NIGHT")};
+    const char* const months[]={pd_tr("SPR"),pd_tr("SUM"),pd_tr("AUT"),pd_tr("WIN")};
     for(int i=first;i<int(spots.size()) && i<first+visible;++i){
       const auto& spot=spots[i];
       const auto& e=spot.encounter;

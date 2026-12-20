@@ -1,12 +1,14 @@
 // GPL-3.0. Gen4Reader.kt and Gen5Reader.kt save layouts and party decoding.
 #include "companion.h"
 #include "data_gen.h"
+#include "map_art.h"
 #include "pk_nds_field.h"
 #include "pk_nds_ports_gen.h"
 #include <cstring>
 #include <algorithm>
 
 namespace {
+const DsBoundlessTables* boundlessTables=nullptr;
 // The loaded cart while it is a language port (ds_open_cart / ds_select_port_by_code): its globals stand in for its US game's.
 const pd_ds_data::Port* port=nullptr;
 pd_ds_data::Port dynamicPort{};
@@ -45,6 +47,7 @@ std::string utf16_text(const uint8_t* p,int count){
 }
 bool ds_unova(DsGame game){return game==DsGame::Black||game==DsGame::White||ds_unova_sequel(game);}
 bool ds_unova_sequel(DsGame game){return game==DsGame::Black2||game==DsGame::White2;}
+void ds_set_boundless(const DsBoundlessTables* tables){boundlessTables=tables;}
 int ds_egg_icon(DsGame game){return ds_unova(game)?650:pd_ds_data::iconEgg;}
 const char* ds_canonical_sha1(const char* digest){
   using namespace pd_ds_data;
@@ -138,7 +141,8 @@ bool decode_mon(const uint8_t* raw,size_t size,DsMon& mon,DsGame game) {
   const char* order=pd_ds_data::orders[((pid>>13)&31)%24];
   auto block=[&](char c){return blocks+32*(std::strchr(order,c)-order);};
   const uint8_t *a=block('A'),*b=block('B'),*c=block('C');
-  int species=u16(a);if(species<1 || species>(unova?649:493))return false;
+  const int maxSpecies=boundlessTables?1085:(unova?649:493);
+  int species=u16(a);if(species<1 || species>maxSpecies)return false;
   uint8_t party[100];static_assert(pd_ds_data::monSize-pd_ds_data::boxSize==sizeof party);
   const size_t partySize=record-pd_ds_data::boxSize;
   std::memcpy(party,raw+pd_ds_data::boxSize,partySize);
@@ -359,16 +363,28 @@ int ds_unova_month(const uint8_t* ram,size_t size,DsGame game){
   const auto* month=memory.at(save+vars+2,2);
   return month?u16(month):0;
 }
-const char* ds_species(int id,DsGame game){return ds_unova(game)?name(pd_ds_data::unovaSpecies,id):name(pd_ds_data::species,id);}
-const char* ds_move(int id,DsGame game){return ds_unova(game)?name(pd_ds_data::unovaMoves,id):name(pd_ds_data::moves,id);}
+const char* ds_species(int id,DsGame game){
+  if(boundlessTables && id>0 && size_t(id)<boundlessTables->species.size() && !boundlessTables->species[id].empty())
+    return boundlessTables->species[id].c_str();
+  return ds_unova(game)?name(pd_ds_data::unovaSpecies,id):name(pd_ds_data::species,id);
+}
+const char* ds_move(int id,DsGame game){
+  if(boundlessTables && id>0 && size_t(id)<boundlessTables->moves.size() && !boundlessTables->moves[id].empty())
+    return boundlessTables->moves[id].c_str();
+  return ds_unova(game)?name(pd_ds_data::unovaMoves,id):name(pd_ds_data::moves,id);
+}
 const char* ds_item(int id,DsGame game){
   using namespace pd_ds_data;
+  if(boundlessTables && id>0 && size_t(id)<boundlessTables->items.size() && !boundlessTables->items[id].empty())
+    return boundlessTables->items[id].c_str();
   if(game==DsGame::Johto)return name(johtoItems,id);
   if(ds_unova_sequel(game)&&id>=0&&size_t(id)<std::size(sequelItems)&&*sequelItems[id])return sequelItems[id];
   return ds_unova(game)?name(unovaItems,id):name(items,id);
 }
 const char* ds_place(int id,DsGame game){
   using namespace pd_ds_data;
+  if(boundlessTables && id>=0 && size_t(id)<boundlessTables->places.size() && !boundlessTables->places[id].empty())
+    return boundlessTables->places[id].c_str();
   if(game==DsGame::Johto)return name(johtoPlaces,id);
   if(ds_unova_sequel(game))return name(sequelPlaces,id);
   return ds_unova(game)?name(unovaPlaces,id):name(places,id);
@@ -387,17 +403,23 @@ const char* ds_status(const DsMon& m){
 
 int ds_move_type(int id,DsGame game){
   using namespace pd_ds_data;
+  if(boundlessTables && id>0 && size_t(id)<boundlessTables->moveType.size() && boundlessTables->moveType[id]>=0)
+    return boundlessTables->moveType[id];
   if(ds_unova(game))return id>0&&size_t(id)<std::size(unovaTypes)?unovaTypes[id]:-1;
   return id>0&&size_t(id)<std::size(moveMeta)?moveMeta[id][0]:-1;
 }
 int ds_move_power(int id,DsGame game){
   using namespace pd_ds_data;
+  if(boundlessTables && id>0 && size_t(id)<boundlessTables->movePower.size())
+    return boundlessTables->movePower[id];
   if(ds_unova(game))return id>0 && size_t(id)<std::size(unovaPower)?unovaPower[id]:0;
   return id>0 && size_t(id)<std::size(moveMeta)?moveMeta[id][1]:0;
 }
 int ds_species_type(int id,int slot,DsGame game){
   using namespace pd_ds_data;
   if(id<1||slot<0||slot>1)return -1;
+  if(boundlessTables && size_t(id)<boundlessTables->speciesTypes.size() && boundlessTables->speciesTypes[id][slot]>=0)
+    return boundlessTables->speciesTypes[id][slot];
   if(ds_unova(game))return size_t(id)<std::size(unovaSpeciesTypes)?unovaSpeciesTypes[id][slot]:-1;
   return size_t(id)<std::size(speciesTypes)?speciesTypes[id][slot]:-1;
 }

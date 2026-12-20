@@ -17,17 +17,18 @@ struct Build
     uint32_t arm9Crc, arm9Size;
     uint32_t arm9Offset = 0x1D0DA000;
     uint32_t crcFrom = 0;
+    uint32_t newSpecies = 0;
 };
 
 // Known English Boundless Black 2 builds verified against PokeDaisy's BoundlessBlack2 table.
 inline constexpr Build BoundlessBuilds[] = {
-    {"1.0", 0xA36811EF, 0x900A4},
-    {"1.0.8", 0x5790C029, 0x900A4},
-    {"1.0.9", 0xE9603220, 0x902A4},
-    {"1.0.9 Overworld", 0x15CCAF85, 0x91564},
-    {"1.0.9 Definitive", 0x4D66F901, 0x93D90, 0x1D0DA000, 0x4000},
-    {"1.0.10", 0x11BBA091, 0x910A4},
-    {"1.1.0", 0x33D61749, 0x920A4, 0x1D176000}
+    {"1.0", 0xA36811EF, 0x900A4, 0x1D0DA000, 0, 0xA3DD2},
+    {"1.0.8", 0x5790C029, 0x900A4, 0x1D0DA000, 0, 0xA3E46},
+    {"1.0.9", 0xE9603220, 0x902A4, 0x1D0DA000, 0, 0xA3E46},
+    {"1.0.9 Overworld", 0x15CCAF85, 0x91564, 0x1D0DA000, 0, 0xA3E46},
+    {"1.0.9 Definitive", 0x4D66F901, 0x93D90, 0x1D0DA000, 0x4000, 0xA3E46},
+    {"1.0.10", 0x11BBA091, 0x910A4, 0x1D0DA000, 0, 0xA3ED2},
+    {"1.1.0", 0x33D61749, 0x920A4, 0x1D176000, 0, 0xA4462}
 };
 
 struct Identity

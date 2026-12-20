@@ -4329,8 +4329,11 @@ int main(int argc, char** argv)
             {
                 int style = bw1.on || !screens ? 0 : 1;
                 const bool stripStyle = style == 1;
+                bool readyMovesFallback = true;
                 const bool strip = stripStyle && (funcWatch.Ran(bw2.battleMove, 4) ||
-                    funcWatch.Ran(bw2.battleCommand, 4) || funcWatch.Ran(bw2.battleTarget, 4) || boundlessTarget);
+                    funcWatch.Ran(bw2.battleCommand, 4) || funcWatch.Ran(bw2.battleTarget, 4) || boundlessTarget ||
+                    (funcWatch.Ran(bw2.battle, 2) && screens[1].flags &&
+                     Gen5Strip::Black2ButtonsReady(screens[1], readyMovesFallback, boundlessTarget)));
                 if (!wideView && !stripStyle) style = 0;
                 if (wideView && screens && !bw1.on && kind == 2 && style == 0) style = 2;
                 if (strip)
@@ -9284,7 +9287,7 @@ int main(int argc, char** argv)
             if (!liteTurbo && scene.edgeFill && cfg.wide && !opt.noWide)
             {
                 WideImage world;
-                if (wideFrames > 3 && melonDS::Wide.Front)
+                if (wideFrames >= 2 && melonDS::Wide.Front)
                 {
                     world.pixels = melonDS::Wide.Front;
                     world.w = melonDS::Wide.FrontW;
@@ -9331,7 +9334,7 @@ int main(int argc, char** argv)
             // while a cave's map loads behind the white of its warp, which showed black bars.)
             const int wideBright = (wideUnit.MasterBrightness >> 14) & 3;
             const bool fullFade = (wideBright == 1 || wideBright == 2) && (wideUnit.MasterBrightness & 0x1F) >= 16;
-            if (wideFrames > 3 && melonDS::Wide.Front && (show3D || fullFade) && (scene.wide || scene.edgeFill))
+            if (wideFrames >= 2 && melonDS::Wide.Front && (show3D || fullFade) && (scene.wide || scene.edgeFill))
             {
                 wideImage.pixels = melonDS::Wide.Front;
                 wideImage.w = melonDS::Wide.FrontW;
@@ -9427,7 +9430,7 @@ int main(int argc, char** argv)
             {
                 heldWorld = WideImage();
             }
-            if (scene.wide && !scene.narrow && !wideImage.pixels && heldWorld.pixels && heldFrame && frame - heldFrame <= 2)
+            if (scene.wide && !scene.narrow && !wideImage.pixels && heldWorld.pixels && heldFrame && frame - heldFrame <= 4)
                 wideImage = heldWorld;
             wideImage.liveOver = liveOver && wideImage.pixels && !wideImage.placed;
             if (!boundlessPresentation && scene.wide && scene.narrow && heldWorld.pixels)
@@ -10159,7 +10162,7 @@ int main(int argc, char** argv)
         sceneMark(-1);
         frame++;
 #ifdef __SWITCH__
-        if (frame == 300) SwitchPlatform::JitStarted();
+        if (frame == 45) SwitchPlatform::JitStarted();
 #endif
         if (melonDS::WideGpuCurrent && ++WideGpuFrames == 600 && !WideGpuMarker.empty())
         {

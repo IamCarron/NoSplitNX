@@ -26,7 +26,7 @@ public:
         if (frames++ != WindowFrames) return enabled;
 
         const double frameMs = (nowMs - windowStart) / WindowFrames;
-        const bool overloaded = frameMs > 18.2 && lateFrames >= 8;
+        const bool overloaded = frameMs > 18.2 && lateFrames >= 10;
         windowStart = nowMs;
         frames = 1;
         lateFrames = 0;
@@ -37,7 +37,7 @@ public:
         }
         else if (!enabled)
         {
-            healthyWindows = frameMs <= 17.3 ? healthyWindows + 1 : 0;
+            healthyWindows = frameMs <= 16.9 ? healthyWindows + 1 : 0;
             if (healthyWindows >= retryWindows)
             {
                 enabled = true;
@@ -45,11 +45,11 @@ public:
                 if (retryWindows < 16) retryWindows *= 2;
             }
         }
-        else if (frameMs > 17.3)
+        else if (frameMs > 16.9)
             healthyWindows = 0;
-        else if (++healthyWindows >= 16)
+        else if (++healthyWindows >= 24)
         {
-            healthyWindows = 16;
+            healthyWindows = 24;
             retryWindows = 4;
         }
         return enabled;

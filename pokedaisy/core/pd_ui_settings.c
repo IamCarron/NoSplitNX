@@ -52,22 +52,22 @@ static void toggle_page(struct pd_ui* ui, struct pd_canvas* c, const char* title
     for (int i = 0; i < n; i++) {
         bool sel = ui->pressedId == HIT_OPTION + i;
         if (on) {
-            const char* v = values && values[i] ? values[i] : on[i] ? "ON" : "OFF";
-            ui_row(c, ix, ry, iw, labels[i], v, sel);
+            const char* v = values && values[i] ? pd_tr(values[i]) : pd_tr(on[i] ? "ON" : "OFF");
+            ui_row(c, ix, ry, iw, pd_tr(labels[i]), v, sel);
             if (muted && muted[i]) {
                 pd_fill(c, ix + iw * 42 / 100, ry + 1, iw - iw * 42 / 100, ROW_H - 2, sel ? PD_ROW_SELECTED : PD_LIST_FILL);
                 pd_text(c, ix + iw * 42 / 100, pd_text_y(ry, ROW_H), v, PD_MUTED, PD_MUTED_SHADOW);
             }
         } else {
             if (sel) pd_fill(c, ix - 4, ry, iw + 8, ROW_H, PD_ROW_SELECTED);
-            pd_text(c, ix + 10, pd_text_y(ry, ROW_H), labels[i], sel ? PD_VALUE : PD_LABEL,
+            pd_text(c, ix + 10, pd_text_y(ry, ROW_H), pd_tr(labels[i]), sel ? PD_VALUE : PD_LABEL,
                     sel ? PD_VALUE_SHADOW : PD_LABEL_SHADOW);
         }
         ui_add_hit(ui, ix - 4, ry, iw + 8, ROW_H, HIT_OPTION + i);
         if (i < n - 1) ui_row_divider(c, ix - 2, ry + ROW_H - 1, iw + 4);
         ry += ROW_H;
     }
-    if (note) pd_text_fit(c, ix, ry + 2, iw, note, PD_MUTED, PD_MUTED_SHADOW);
+    if (note) pd_text_fit(c, ix, ry + 2, iw, pd_tr(note), PD_MUTED, PD_MUTED_SHADOW);
 }
 
 static void tab_bar_page(struct pd_ui* ui, struct pd_canvas* c) {

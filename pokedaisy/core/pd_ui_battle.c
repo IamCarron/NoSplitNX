@@ -709,8 +709,8 @@ void ui_battle_tab(struct pd_ui* ui, struct pd_canvas* c, const struct pd_game* 
     // One width for both, so the same spot flips back.
     const char* label = ui->battlePane ? "INFO" : "SUGGESTIONS";
     int bw = pd_text_width(pd_tr("SUGGESTIONS")) + 20;
-    if (ui->battlePane) nav_button(ui, c, x, barY, bw, BAR_H, label, INFO_PURPLE, INFO_PURPLE_DARK, HIT_BATTLE_INFO);
-    else nav_button(ui, c, x, barY, bw, BAR_H, label, SUGGEST_GOLD, SUGGEST_GOLD_DARK, HIT_BATTLE_SUGGEST);
+    if (ui->battlePane) nav_button(ui, c, x, barY, bw, BAR_H, pd_tr(label), INFO_PURPLE, INFO_PURPLE_DARK, HIT_BATTLE_INFO);
+    else nav_button(ui, c, x, barY, bw, BAR_H, pd_tr(label), SUGGEST_GOLD, SUGGEST_GOLD_DARK, HIT_BATTLE_SUGGEST);
     int right = x + w;
     foe_strip(ui, c, &data, s, x + bw + 8, barY, right);
 }
